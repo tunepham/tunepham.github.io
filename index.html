@@ -75,11 +75,10 @@
   <div class="container logos-inner">
     <span class="logos-label">Where I've built things</span>
     <ul>
-      <li>LeRobot</li>
-      <li>Boeing</li>
-      <li>Infineon</li>
-      <li>Purdue Flexi Lab</li>
-      <li>Purdue University</li>
+      <li title="LeRobot"><img src="assets/logos/huggingface.svg" alt="" class="logo-mark" /><span>LeRobot</span></li>
+      <li title="Boeing"><img src="assets/logos/boeing.svg" alt="" class="logo-mark" /><span>Boeing</span></li>
+      <li title="Infineon"><img src="assets/logos/infineon.svg" alt="Infineon" class="logo-word infineon" /></li>
+      <li title="Purdue University · Flexi Lab"><img src="assets/logos/purdue.svg" alt="Purdue University" class="logo-word purdue" /></li>
     </ul>
   </div>
 </section>
@@ -90,7 +89,7 @@
     <div class="section-head on-dark">
       <p class="eyebrow eyebrow-cyan">Spotlight · VoxJEPA</p>
       <h2>Tell a robot arm what to do. Watch it plan.</h2>
-      <p class="section-sub">VoxJEPA extends V-JEPA 2 so action planning is conditioned on a spoken instruction instead of a goal image. Type a command below (or use the mic) and step through the pipeline: speech-to-text, open-vocabulary grounding, sampling-based planning in latent space, then execution on a 6-DoF arm.</p>
+      <p class="section-sub">VoxJEPA extends V-JEPA 2 so action planning is conditioned on a spoken instruction instead of a goal image. Type a command below (or use the mic) and step through the pipeline: speech-to-text, open-vocabulary grounding, sampling-based planning in latent space, then execution on a 6-DoF SO-101 arm.</p>
     </div>
 
     <div class="demo-grid">
@@ -120,7 +119,7 @@
             <li data-step="stt"><span class="pip-num">1</span><div><strong>Speech → text</strong><small>On-device STT model (17 MB)</small></div><span class="pip-ms"></span></li>
             <li data-step="ground"><span class="pip-num">2</span><div><strong>Grounding</strong><small>YOLOe open-vocab detection</small></div><span class="pip-ms"></span></li>
             <li data-step="plan"><span class="pip-num">3</span><div><strong>Latent planning</strong><small>V-JEPA 2 world model + CEM</small></div><span class="pip-ms"></span></li>
-            <li data-step="exec"><span class="pip-num">4</span><div><strong>Execute</strong><small>6-DoF arm, pick &amp; place</small></div><span class="pip-ms"></span></li>
+            <li data-step="exec"><span class="pip-num">4</span><div><strong>Execute</strong><small>6-DoF SO-101, pick &amp; place</small></div><span class="pip-ms"></span></li>
           </ol>
 
           <div class="energy">
@@ -142,6 +141,10 @@
           <div class="vp-overlay" id="vp-overlay"></div>
           <div class="vp-badge" id="vp-badge">Idle</div>
           <button class="vp-reset" id="vp-reset" title="Reset scene">Reset scene</button>
+          <figure class="hw-card">
+            <img src="assets/files/so101.jpg" alt="The real LeRobot SO-101 arm: white 3D-printed links with black servos" loading="lazy" />
+            <figcaption><span>Real hardware</span><b>LeRobot SO-101</b></figcaption>
+          </figure>
           <div class="vp-fallback" id="vp-fallback" hidden>3D demo needs WebGL and an internet connection to load three.js.</div>
         </div>
         <div class="console" id="console" aria-live="polite">
@@ -151,16 +154,6 @@
       </div>
     </div>
     <p class="demo-note">This is an in-browser re-creation of the system for illustration. Detections, confidences and planning energies are simulated. Kinematics and inverse kinematics are real.</p>
-  </div>
-</section>
-
-<!-- ============ STATS ============ -->
-<section class="stats">
-  <div class="container stats-grid">
-    <div class="stat"><div class="stat-value"><span data-count="33">0</span>%</div><div class="stat-label">Line throughput (UPH) increase at Boeing after resolving 3 bottlenecks</div></div>
-    <div class="stat"><div class="stat-value"><span data-count="47">0</span>%</div><div class="stat-label">Shorter die-testing cycle time at Infineon, and 2 weeks off lead time</div></div>
-    <div class="stat"><div class="stat-value"><span data-count="20">0</span>%</div><div class="stat-label">Faster jet-engine digital twin rendering on edge devices</div></div>
-    <div class="stat"><div class="stat-value"><span data-count="90">0</span>%+</div><div class="stat-label">Precision from the crack-detection pipeline fine-tuned on 3,700+ images</div></div>
   </div>
 </section>
 

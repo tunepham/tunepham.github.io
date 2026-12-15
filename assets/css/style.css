@@ -154,8 +154,14 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
 .logos-inner { display: flex; align-items: center; gap: 40px; flex-wrap: wrap; }
 .logos-label { font-size: 14px; font-weight: 500; color: var(--slate-2); }
 .logos ul { list-style: none; display: flex; gap: 48px; margin: 0; padding: 0; flex-wrap: wrap; }
-.logos li { font-weight: 700; font-size: 21px; letter-spacing: -0.03em; color: #8898aa; transition: color .2s; }
-.logos li:hover { color: var(--navy); }
+.logos ul { align-items: center; }
+.logos li { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 21px; letter-spacing: -0.03em; color: var(--navy);
+  filter: grayscale(1); opacity: .55; transition: opacity .2s, filter .2s; }
+.logos li:hover { filter: none; opacity: 1; }
+.logos img { display: block; }
+.logos .logo-mark { height: 28px; width: auto; }
+.logos .logo-word.infineon { height: 34px; }
+.logos .logo-word.purdue { height: 30px; }
 
 /* ---------- Section heads ---------- */
 .section-head { max-width: 720px; margin-bottom: 56px; }
@@ -258,6 +264,15 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
 .vp-badge.busy::before { background: var(--blurple); animation: pulse 1.2s infinite; }
 .vp-reset { position: absolute; right: 14px; top: 14px; border: 0; font-size: 12px; font-weight: 600; color: var(--navy); background: rgba(255,255,255,.85); padding: 5px 10px; border-radius: 999px; box-shadow: var(--shadow-sm); cursor: pointer; }
 .vp-reset:hover { background: #fff; }
+.hw-card {
+  position: absolute; right: 14px; top: 52px; width: 132px; margin: 0; background: #fff; border-radius: 12px;
+  box-shadow: var(--shadow-md); overflow: hidden; transform-origin: 100% 0; transition: transform .25s ease; cursor: zoom-in;
+}
+.hw-card:hover { transform: scale(1.8); }
+.hw-card img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.hw-card figcaption { padding: 6px 10px 8px; border-top: 1px solid var(--border); line-height: 1.25; }
+.hw-card figcaption span { display: block; font-size: 10px; font-weight: 600; color: var(--slate-2); text-transform: uppercase; letter-spacing: .05em; }
+.hw-card figcaption b { font-size: 12.5px; }
 .vp-fallback[hidden] { display: none; }
 .vp-fallback { position: absolute; inset: 0; display: grid; place-items: center; color: var(--slate); font-size: 14px; padding: 24px; text-align: center; }
 
@@ -271,16 +286,8 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
 .console-body .warn { color: #ffb199; }
 .demo-note { font-size: 13px; color: #6f87a3; margin-top: 18px; }
 
-/* ---------- Stats ---------- */
-.stats { padding: 40px 0 100px; }
-.stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; }
-.stat { border-left: 1px solid var(--border); padding-left: 18px; }
-.stat::before { content: ""; display: block; width: 2px; height: 22px; background: var(--blurple); margin-left: -19px; margin-bottom: -22px; }
-.stat-value { font-size: 44px; font-weight: 600; color: var(--navy); letter-spacing: -0.03em; line-height: 1.1; }
-.stat-label { font-size: 15px; margin-top: 8px; }
-
 /* ---------- Experience ---------- */
-.experience { padding: 40px 0 120px; }
+.experience { padding: 100px 0 120px; }
 .xp-row { display: grid; grid-template-columns: 1fr 1.1fr; gap: 64px; align-items: center; padding: 56px 0; border-top: 1px solid var(--border); }
 .xp-row.reverse .xp-copy { order: 2; }
 .xp-meta { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
@@ -379,7 +386,6 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
   .xp-row.reverse .xp-copy { order: 0; }
   .project-grid { grid-template-columns: 1fr; }
   .skills-grid { grid-template-columns: 1fr; }
-  .stats-grid { grid-template-columns: 1fr 1fr; }
   .contact-inner { grid-template-columns: 1fr; }
   .contact-links { justify-content: flex-start; }
 }
@@ -389,6 +395,8 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
   .hero { padding: 120px 0 100px; }
   .hero-visual { display: none; }
   .viewport { height: 360px; }
+  .hw-card { width: 96px; }
+  .hw-card figcaption span { display: none; }
   .crack-widget { grid-template-columns: 1fr; }
   .compare { grid-template-columns: 1fr; }
   .logos ul { gap: 24px; }

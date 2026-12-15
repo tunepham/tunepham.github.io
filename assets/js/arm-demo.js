@@ -6,6 +6,7 @@
    ========================================================= */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const $ = id => document.getElementById(id);
 const vp = $('arm-viewport');
@@ -99,77 +100,93 @@ function main() {
     var tableMesh = table;
   }
 
-  // ---------------- Materials ----------------
+  // ---------------- Materials (SO-101 look: white printed plastic, black servos, red/black wires) ----------------
   const mat = (color, roughness = 0.45, metalness = 0.1) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
   const M = {
-    link: mat(0x635bff, 0.32, 0.2),
-    joint: mat(0x0a2540, 0.45, 0.3),
-    base: mat(0x0a2540, 0.55, 0.2),
-    accent: mat(0x00d4ff, 0.35, 0.1),
-    grip: mat(0x1d3b5c, 0.5, 0.2),
-    pad: mat(0xff7a59, 0.7, 0),
+    shell: mat(0xf3f3f1, 0.55, 0.0),
+    servo: mat(0x1c1c20, 0.38, 0.15),
+    servoLabel: mat(0x2c2c33, 0.5, 0.1),
+    wireR: mat(0xd03b3b, 0.45, 0.0),
+    wireB: mat(0x202024, 0.45, 0.0),
+    horn: mat(0xc9ccd2, 0.3, 0.6),
   };
   const shadowed = m => { m.castShadow = true; m.receiveShadow = true; return m; };
-  const capsuleX = (r, len, m) => {
-    const g = new THREE.CapsuleGeometry(r, len, 8, 20);
-    g.rotateZ(-Math.PI / 2);
-    g.translate(len / 2, 0, 0);
-    return shadowed(new THREE.Mesh(g, m));
-  };
-  const cylZ = (r, h, m) => {
-    const g = new THREE.CylinderGeometry(r, r, h, 32);
-    g.rotateX(Math.PI / 2);
-    return shadowed(new THREE.Mesh(g, m));
-  };
+  const rbox = (w, h, d, m, r = 0.04) => shadowed(new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2 - 1e-3, h / 2 - 1e-3, d / 2 - 1e-3)), m));
+  // An STS3215-style servo: black body with a silver horn on its output axis (local Z).
+  function servo(w, h, d) {
+    const g = new THREE.Group();
+    g.add(rbox(w, h, d, M.servo, 0.03));
+    const horn = new THREE.Mesh(new THREE.CylinderGeometry(Math.min(w, h) * 0.28, Math.min(w, h) * 0.28, 0.02, 24), M.horn);
+    horn.rotation.x = Math.PI / 2; horn.position.z = d / 2 + 0.01;
+    g.add(horn);
+    return g;
+  }
+  // A thin cable running along a link (local +X), sagging a little.
+  function wire(len, y, z, m) {
+    const pts = [0.08, 0.35, 0.65, 0.92].map((t, i) => new THREE.Vector3(len * t, y + (i === 1 || i === 2 ? 0.03 : 0), z));
+    return shadowed(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.014, 6, false), m));
+  }
+  // A white link from 0 to len along +X, with cables on its side.
+  function link(len, h, d) {
+    const g = new THREE.Group();
+    const body = rbox(len, h, d, M.shell, 0.06);
+    body.position.x = len / 2;
+    g.add(body);
+    g.add(wire(len, h / 2 + 0.01, d / 2 - 0.05, M.wireR), wire(len, h / 2 + 0.01, d / 2 - 0.1, M.wireB));
+    return g;
+  }
 
   // ---------------- Arm hierarchy ----------------
   const arm = new THREE.Group();
   scene.add(arm);
-  const base = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.64, 0.16, 48), M.base));
-  base.position.y = 0.08;
-  arm.add(base);
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.018, 8, 64), M.accent);
-  ring.rotation.x = Math.PI / 2; ring.position.y = 0.165;
-  arm.add(ring);
-
+  {
+    // clamp foot + base plate
+    const plate = rbox(1.2, 0.1, 1.05, M.shell, 0.04); plate.position.set(-0.05, 0.05, 0); arm.add(plate);
+    const foot = rbox(0.5, 0.12, 0.9, M.shell, 0.04); foot.position.set(-0.5, 0.16, 0); arm.add(foot);
+  }
   const panG = new THREE.Group(); arm.add(panG);
-  const turret = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, H0 - 0.16, 40), M.joint));
-  turret.position.y = 0.16 + (H0 - 0.16) / 2;
-  panG.add(turret);
+  {
+    // pan servo sitting upright in a white cradle
+    const cradle = rbox(0.62, H0 - 0.28, 0.6, M.shell, 0.05);
+    cradle.position.y = 0.1 + (H0 - 0.28) / 2;
+    panG.add(cradle);
+    const ps = servo(0.48, 0.3, 0.26);
+    ps.position.set(0.02, 0.32, 0.22);
+    panG.add(ps);
+    // shoulder bracket cheeks
+    [-1, 1].forEach(s => { const cheek = rbox(0.42, 0.32, 0.06, M.shell, 0.03); cheek.position.set(0, H0 - 0.1, s * 0.3); panG.add(cheek); });
+  }
 
   const shoulderG = new THREE.Group(); shoulderG.position.y = H0; panG.add(shoulderG);
-  shoulderG.add(cylZ(0.24, 0.52, M.joint));
-  const cap1 = cylZ(0.25, 0.04, M.accent); cap1.position.z = 0.27; shoulderG.add(cap1);
-  shoulderG.add(capsuleX(0.15, L1, M.link));
+  shoulderG.add(servo(0.44, 0.3, 0.46));
+  shoulderG.add(link(L1, 0.24, 0.3));
 
   const elbowG = new THREE.Group(); elbowG.position.x = L1; shoulderG.add(elbowG);
-  elbowG.add(cylZ(0.2, 0.44, M.joint));
-  const cap2 = cylZ(0.21, 0.04, M.accent); cap2.position.z = 0.23; elbowG.add(cap2);
-  elbowG.add(capsuleX(0.12, L2, M.link));
+  elbowG.add(servo(0.4, 0.28, 0.42));
+  elbowG.add(link(L2, 0.21, 0.26));
 
   const wristG = new THREE.Group(); wristG.position.x = L2; elbowG.add(wristG);
-  wristG.add(cylZ(0.16, 0.36, M.joint));
+  wristG.add(servo(0.34, 0.26, 0.38));
   const rollG = new THREE.Group(); wristG.add(rollG);
   {
-    const wl = new THREE.CylinderGeometry(0.11, 0.11, 0.26, 24);
-    wl.rotateZ(-Math.PI / 2); wl.translate(0.15, 0, 0);
-    rollG.add(shadowed(new THREE.Mesh(wl, M.joint)));
-    const palm = shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.66), M.grip));
-    palm.position.x = 0.33;
-    rollG.add(palm);
+    // wrist-roll servo, then the gripper body with its own servo on the side
+    const rs = servo(0.24, 0.26, 0.3); rs.rotation.y = Math.PI / 2; rs.position.x = 0.15; rollG.add(rs);
+    const palm = rbox(0.14, 0.22, 0.62, M.shell, 0.04); palm.position.x = 0.33; rollG.add(palm);
+    const gs = servo(0.2, 0.14, 0.26); gs.position.set(0.3, 0.17, 0.05); rollG.add(gs);
   }
   const fingers = [-1, 1].map(s => {
     const f = new THREE.Group();
-    const body = shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.06), M.grip));
-    body.position.x = 0.59;
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.1, 0.012), M.pad);
-    pad.position.set(0.68, 0, -s * 0.035);
-    f.add(body, pad);
+    const body = rbox(0.44, 0.16, 0.07, M.shell, 0.025);
+    body.position.x = 0.58;
+    const tipJaw = rbox(0.16, 0.12, 0.05, M.shell, 0.02);
+    tipJaw.position.set(0.72, 0, -s * 0.012);
+    f.add(body, tipJaw);
     f.userData.side = s;
     rollG.add(f);
     return f;
   });
   const tip = new THREE.Object3D(); tip.position.x = L3; rollG.add(tip);
+
 
   // ---------------- Joint state & kinematics ----------------
   const q = { pan: 0, lift: 0, elbow: 0, wflex: 0, roll: 0, grip: 1 };
