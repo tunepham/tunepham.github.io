@@ -35,144 +35,388 @@
   }
 
   /* =======================================================
-     1) Boeing — line balancing discrete-event simulation
+     1) Boeing — the CR bunk line from the Simio model, animated
+        Discrete-event flow: panels → Pick_n_Panel → Minor/Floor assy (parallel)
+        → Glue_Table → CR_SWIP → ToolStations (need a worker) → Wire_Table → WB1 → JoinTool → Bunk_Loading
      ======================================================= */
   (function lineSim() {
     const cvs = document.getElementById('line-sim');
     if (!cvs) return;
-    const TAKT = 48;
-    const MODES = {
-      before: [
-        { name: 'Seat frame', ct: 42, n: 1 }, { name: 'Wiring', ct: 58, n: 1 }, { name: 'Panels', ct: 36, n: 1 },
-        { name: 'Upholstery', ct: 61, n: 1 }, { name: 'Trim', ct: 40, n: 1 }, { name: 'QA + pack', ct: 55, n: 1 },
-      ],
-      after: [
-        { name: 'Seat frame', ct: 44, n: 1 }, { name: 'Wiring', ct: 90, n: 2 }, { name: 'Panels', ct: 42, n: 1 },
-        { name: 'Upholstery', ct: 91.6, n: 2 }, { name: 'Trim', ct: 43, n: 1 }, { name: 'QA + pack', ct: 89, n: 2 },
-      ],
+    const LW = 1000, LH = 400;                       // logical layout size
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const KIND = { L: '#3b82f6', R: '#06b6d4', M: '#8b5cf6', F: '#f97316', B: '#22c55e' };
+    // Station layout mirrors the CR line in the Simio facility view (rotated to run left → right).
+    const S = {
+      srcL: { label: 'L_Panels', x: 40, y: 120, type: 'source', every: 16, kind: 'L', to: 'pick', slot: 'A' },
+      srcR: { label: 'R_Panels', x: 40, y: 280, type: 'source', every: 16, kind: 'R', to: 'pick', slot: 'B' },
+      pick: { label: 'Pick_n_Panel', x: 145, y: 200, type: 'combine', proc: 10 },
+      minor: { label: 'Minor_Assy', x: 255, y: 115, type: 'server', proc: 26 },
+      floor: { label: 'Floor_Assy', x: 255, y: 285, type: 'server', proc: 28 },
+      glue: { label: 'Glue_Table', x: 365, y: 200, type: 'combine', proc: 27 },
+      swip: { label: 'CR_SWIP', x: 465, y: 200, type: 'buffer', cap: 8 },
+      t11: { label: 'ToolStation1_1', x: 585, y: 55, type: 'tool', proc: 63 },
+      t12: { label: 'ToolStation1_2', x: 585, y: 150, type: 'tool', proc: 63 },
+      t21: { label: 'ToolStation2_1', x: 585, y: 250, type: 'tool', proc: 63 },
+      t22: { label: 'ToolStation2_2', x: 585, y: 345, type: 'tool', proc: 63 },
+      wire: { label: 'Wire_Table', x: 715, y: 200, type: 'server', proc: 24 },
+      wb: { label: 'WB1', x: 800, y: 200, type: 'server', proc: 18 },
+      join: { label: 'JoinTool', x: 880, y: 200, type: 'server', proc: 20 },
+      sink: { label: 'Bunk_Loading', x: 955, y: 200, type: 'sink' },
     };
-    const CAP = 5, SPEED = 40, WARM = 60;
-    let mode = "before", st, simT, done, doneAfterWarm, view = fit(cvs, 260);
-    const uphEl = document.getElementById('kpi-uph'), ctEl = document.getElementById('kpi-ct'), bnEl = document.getElementById('kpi-bn');
+    const TOOLS = ['t11', 't12', 't21', 't22'];
+    const NEXT = { minor: ['glue', 'A'], floor: ['glue', 'B'], wire: ['wb'], wb: ['join'], join: ['sink'] };
+    TOOLS.forEach(t => { NEXT[t] = ['wire']; });
+    const LINKS = [['srcL', 'pick'], ['srcR', 'pick'], ['pick', 'minor'], ['pick', 'floor'], ['minor', 'glue'], ['floor', 'glue'], ['glue', 'swip'],
+      ...TOOLS.map(t => ['swip', t]), ...TOOLS.map(t => [t, 'wire']), ['wire', 'wb'], ['wb', 'join'], ['join', 'sink']];
+    const QCAP = 3, PX_PER_MIN = 26, WALK_PX_PER_MIN = 34;
+    const SCEN = { before: { tools: ['t11', 't21'], workers: 2 }, after: { tools: TOOLS, workers: 4 } };
+    const inNode = s => [s.x - 26, s.y], outNode = s => [s.x + 26, s.y];
+    const POOL = (i) => [455 + i * 22, 40];
 
-    function reset() {
-      st = MODES[mode].map(s => ({ ...s, eff: s.ct / s.n, q: 0, srv: Array.from({ length: s.n }, () => ({ busy: false, rem: 0, dur: 1 })) }));
-      // pre-fill buffers a bit so the line isn't empty
-      st.forEach((s, i) => { if (i) s.q = 1; });
-      simT = 0; done = 0; doneAfterWarm = 0;
-      const worst = Math.max(...st.map(s => s.eff));
-      ctEl.textContent = worst.toFixed(1) + 's';
-      const over = st.filter(s => s.eff > TAKT).length;
-      bnEl.textContent = over;
-      bnEl.classList.toggle('up', over === 0);
-      uphEl.textContent = '…';
-      uphEl.classList.remove('up');
+    let mode = 'before', simT, done, doneLog, movers, workers, requests, running = true, nWorkers = 2;
+    let speed = 45; // sim minutes per real second
+    const ui = {
+      out: document.getElementById('kpi-out'), uph: document.getElementById('kpi-uph'), bn: document.getElementById('kpi-bn'),
+      wip: document.getElementById('kpi-wip'), clock: document.getElementById('sim-clock'), wc: document.getElementById('w-count'),
+      run: document.getElementById('sim-run'), tip: document.getElementById('sim-tip'),
+    };
+
+    function reset(keepWorkers) {
+      simT = 0; done = 0; doneLog = []; movers = []; requests = [];
+      for (const [id, s] of Object.entries(S)) {
+        Object.assign(s, { id, q: [], qA: [], qB: [], busy: null, blocked: null, inbound: 0, timer: rand(0, 4), busyT: 0, worker: null, closing: false });
+        if (s.type === 'tool') s.enabled = SCEN[mode].tools.includes(id);
+      }
+      if (!keepWorkers) nWorkers = SCEN[mode].workers;
+      workers = Array.from({ length: nWorkers }, (_, i) => ({ i, x: POOL(i)[0], y: POOL(i)[1], state: 'idle', st: null }));
+      // start with WIP already in the line, as at shift start
+      const put = (id, kind, slot) => (slot ? S[id]['q' + slot] : S[id].q).push({ kind });
+      put('pick', 'L', 'A'); put('pick', 'R', 'B'); put('minor', 'M'); put('floor', 'F');
+      put('glue', 'M', 'A'); put('glue', 'F', 'B');
+      for (let i = 0; i < 3; i++) S.swip.q.push({ kind: 'B' });
+      put('wire', 'B'); put('wb', 'B'); put('join', 'B');
+      ui.wc.textContent = nWorkers;
+      ui.uph.textContent = '…'; ui.uph.classList.remove('up');
     }
+
+    // ---- movement along paths ----
+    function send(ent, from, toId, slot) {
+      const to = S[toId];
+      const a = from.type === 'tool' || from.type === 'buffer' || from.type === 'server' || from.type === 'combine' || from.type === 'source' ? outNode(from) : [from.x, from.y];
+      const b = inNode(to);
+      const pts = [[from.x, from.y], a, b, [to.x, to.y]];
+      let len = 0; const seg = [];
+      for (let i = 1; i < pts.length; i++) { const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); seg.push(l); len += l; }
+      to.inbound++;
+      movers.push({ ent, pts, seg, len, d: 0, to, slot });
+    }
+    const room = (s, slot) => (slot ? s['q' + slot].length : s.q.length) + s.inbound < (s.cap || QCAP);
+    function arrive(m) {
+      const s = m.to; s.inbound--;
+      if (s.type === 'sink') { done++; doneLog.push(simT); return; }
+      if (s.type === 'tool') { s.busy = { ent: m.ent, rem: s.proc * rand(0.9, 1.1), dur: 0 }; s.busy.dur = s.busy.rem; requestWorker(s); return; }
+      (m.slot ? s['q' + m.slot] : s.q).push(m.ent);
+    }
+    function requestWorker(s) { requests.push(s); }
+    const workSpot = s => [s.x - 18, s.y - 22];
+
     function step(dt) {
-      const sdt = dt * SPEED;
-      simT += sdt;
-      for (let i = st.length - 1; i >= 0; i--) {
-        const s = st[i];
-        for (const v of s.srv) {
-          if (!v.busy) continue;
-          v.rem -= sdt;
-          if (v.rem > 0) continue;
-          if (i === st.length - 1) { v.busy = false; done++; if (simT > WARM) doneAfterWarm++; }
-          else if (st[i + 1].q < CAP) { st[i + 1].q++; v.busy = false; }
-          else v.rem = 0; // blocked
+      simT += dt;
+      // sources
+      for (const id of ['srcL', 'srcR']) {
+        const s = S[id];
+        s.timer -= dt;
+        if (s.timer <= 0) {
+          if (room(S[s.to], s.slot)) { send({ kind: s.kind }, s, s.to, s.slot); s.timer = s.every * rand(0.85, 1.15); s.blocked = null; }
+          else s.blocked = true;
         }
-        for (const v of s.srv) {
-          if (v.busy) continue;
-          if (i === 0 || s.q > 0) {
-            if (i > 0) s.q--;
-            v.busy = true; v.dur = s.ct * (0.92 + Math.random() * 0.16); v.rem = v.dur;
+      }
+      // servers, combiners, tools
+      for (const s of Object.values(S)) {
+        if (s.type === 'source' || s.type === 'sink' || s.type === 'buffer') continue;
+        if (s.busy) {
+          const working = s.type !== 'tool' || (s.worker && s.worker.state === 'working');
+          if (working && s.busy.rem > 0) { s.busy.rem -= dt; s.busyT += dt; }
+          if (s.busy.rem <= 0) {
+            if (s.type === 'tool' && s.worker) releaseWorker(s);   // the worker is free once the work is done
+            // try to move the finished part downstream
+            if (s.id === 'pick') {
+              if (room(S.minor) && room(S.floor)) { send({ kind: 'M' }, s, 'minor'); send({ kind: 'F' }, s, 'floor'); s.busy = null; s.blocked = null; }
+              else s.blocked = true;
+            } else if (s.id === 'glue') {
+              if (room(S.swip)) { send({ kind: 'B' }, s, 'swip'); s.busy = null; s.blocked = null; } else s.blocked = true;
+            } else {
+              const [nx, slot] = NEXT[s.id];
+              if (room(S[nx], slot)) { send(s.busy.ent, s, nx, slot); s.busy = null; s.blocked = null; } else s.blocked = true;
+            }
+            if (!s.busy && s.type === 'tool' && s.closing) { s.enabled = false; s.closing = false; }
           }
         }
+        if (!s.busy && s.type !== 'tool') {
+          if (s.type === 'combine') {
+            if (s.qA.length && s.qB.length) { s.qA.shift(); s.qB.shift(); s.busy = { ent: { kind: 'B' }, rem: s.proc * rand(0.9, 1.1) }; s.busy.dur = s.busy.rem; }
+          } else if (s.q.length) { const e = s.q.shift(); s.busy = { ent: e, rem: s.proc * rand(0.9, 1.1) }; s.busy.dur = s.busy.rem; }
+        }
       }
-      if (simT > WARM + 90) {
-        const uph = doneAfterWarm / (simT - WARM) * 3600;
-        uphEl.textContent = uph.toFixed(1);
-        uphEl.classList.toggle('up', mode === 'after');
+      // SWIP dispatches to free, open tool stations
+      for (const t of TOOLS) {
+        const s = S[t];
+        if (S.swip.q.length && s.enabled && !s.closing && !s.busy && !s.inbound) send(S.swip.q.shift(), S.swip, t);
+      }
+      // workers: nearest free worker takes the oldest request
+      for (let k = 0; k < requests.length; k++) {
+        const s = requests[k];
+        let best = null, bd = 1e9;
+        for (const w of workers) {
+          if (w.state !== 'idle' && w.state !== 'returning') continue;
+          const [wx, wy] = workSpot(s), d = Math.hypot(w.x - wx, w.y - wy);
+          if (d < bd) { bd = d; best = w; }
+        }
+        if (!best) break;
+        best.state = 'walking'; best.st = s; s.worker = best;
+        requests.splice(k--, 1);
+      }
+      for (const w of workers) {
+        const tgt = w.state === 'walking' ? workSpot(w.st) : w.state === 'returning' ? POOL(w.i) : null;
+        if (!tgt) continue;
+        const dx = tgt[0] - w.x, dy = tgt[1] - w.y, d = Math.hypot(dx, dy), stepLen = WALK_PX_PER_MIN * dt;
+        if (d <= stepLen) { w.x = tgt[0]; w.y = tgt[1]; w.state = w.state === 'walking' ? 'working' : 'idle'; }
+        else { w.x += dx / d * stepLen; w.y += dy / d * stepLen; }
+      }
+      // parts on paths
+      for (let i = movers.length - 1; i >= 0; i--) {
+        const m = movers[i];
+        m.d += PX_PER_MIN * dt;
+        if (m.d >= m.len) { movers.splice(i, 1); arrive(m); }
       }
     }
+    function releaseWorker(s) {
+      const w = s.worker; s.worker = null;
+      if (w) { w.state = 'returning'; w.st = null; }
+    }
+
+    // ---- KPIs ----
+    const WARM = 240, WINDOW = 8 * 60;
+    function kpis() {
+      ui.out.textContent = done;
+      const recent = doneLog.filter(t => t > Math.max(WARM, simT - WINDOW));
+      const span = simT - Math.max(WARM, simT - WINDOW);
+      if (simT > WARM + 150 && recent.length >= 2) {
+        const uph = recent.length / span * 60;
+        ui.uph.textContent = uph.toFixed(2);
+        ui.uph.classList.toggle('up', uph > 1.95);
+      } else ui.uph.textContent = '…';
+      let best = null, bu = -1;
+      for (const s of Object.values(S)) {
+        if (!s.proc || (s.type === 'tool' && !s.enabled)) continue;
+        const u = s.busyT / Math.max(1, simT);
+        if (u > bu) { bu = u; best = s; }
+      }
+      // tool stations share one bottleneck: report the group's average when a tool station is the busiest
+      if (simT < WARM) ui.bn.textContent = '…';
+      else if (best && best.type === 'tool') {
+        const open = TOOLS.map(t => S[t]).filter(s => s.enabled);
+        ui.bn.textContent = `ToolStations ${Math.round(open.reduce((a, s) => a + s.busyT, 0) / open.length / Math.max(1, simT) * 100)}%`;
+      } else ui.bn.textContent = best ? `${best.label} ${Math.round(bu * 100)}%` : '–';
+      let wip = movers.length;
+      for (const s of Object.values(S)) wip += s.q.length + s.qA.length + s.qB.length + (s.busy ? 1 : 0);
+      ui.wip.textContent = wip;
+      const day = Math.floor(simT / 1440) + 1, mins = (360 + simT) % 1440;
+      ui.clock.textContent = `Day ${day} · ${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(Math.floor(mins % 60)).padStart(2, '0')}`;
+    }
+
+    // ---- drawing ----
+    let view, scale, theme;
+    function readTheme() {
+      const cs = getComputedStyle(document.documentElement), dark = document.documentElement.dataset.theme === 'dark';
+      theme = {
+        dark, text: cs.getPropertyValue('--ink').trim() || '#0a2540', sub: cs.getPropertyValue('--slate-2').trim(),
+        bg: dark ? '#0f1a2b' : '#ffffff', grid: dark ? 'rgba(255,255,255,.04)' : 'rgba(10,37,64,.045)',
+        path: dark ? '#b98349' : '#9a6a3a', server: dark ? '#6b7484' : '#8a919c', tag: dark ? '#2b3445' : '#4b5059',
+        node: dark ? '#8b94a3' : '#7d848f',
+      };
+    }
+    function layout() {
+      const w = cvs.clientWidth || cvs.parentElement.clientWidth;
+      scale = w / LW;
+      view = fit(cvs, Math.round(LH * scale));
+    }
+    function diamond(ctx, x, y, r, fill) {
+      ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath();
+      ctx.fillStyle = fill; ctx.fill();
+    }
+    function entityGlyph(ctx, x, y, kind, sz = 7) {
+      ctx.fillStyle = KIND[kind]; ctx.fillRect(x - sz / 2, y - sz / 2, sz, sz);
+      ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 0.8; ctx.strokeRect(x - sz / 2, y - sz / 2, sz, sz);
+    }
+    function tag(ctx, s, text, x, y) {
+      ctx.font = '600 11px Inter, sans-serif';
+      const w = ctx.measureText(text).width + 10;
+      ctx.fillStyle = theme.tag; rrect(ctx, x - w / 2, y, w, 16, 3); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(text, x, y + 8.5);
+    }
+    let hover = null;
     function draw() {
-      const { ctx, w, h } = view;
-      ctx.clearRect(0, 0, w, h);
-      // Layout: header row, bar chart (takt label in its own right gutter), flow row, names.
-      const n = st.length, pad = 16, GUT = 60;
-      const chartR = w - pad - GUT, colW = (chartR - pad) / n;
-      const barTop = 48, barBot = 132, maxCT = 70;
-      const yOf = v => barBot - (v / maxCT) * (barBot - barTop);
-      ctx.textBaseline = 'alphabetic';
-      ctx.textAlign = 'left'; ctx.fillStyle = C.slate2; ctx.font = '500 11px Inter, sans-serif';
-      ctx.fillText('Effective cycle time per station', pad, 16);
-      ctx.textAlign = 'right'; ctx.fillText(`finished: ${done}`, w - pad, 16);
-      // takt line sits behind the bars; its label lives in the right gutter
-      const ty = yOf(TAKT);
-      ctx.strokeStyle = C.orange; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(pad, ty); ctx.lineTo(chartR + 4, ty); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle = C.orange; ctx.font = '600 11px Inter, sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText('takt', chartR + 10, ty - 2);
-      ctx.fillText(`${TAKT}s`, chartR + 10, ty + 11);
-
-      const fy = 166, boxW = Math.min(56, colW * .72), boxH = 44;
-      const sq = Math.max(3, Math.min(6, (boxW - 2 * (CAP - 1)) / CAP));
-      // one font size for all station names: the largest that fits every column
-      let fs = 10.5;
-      ctx.font = `500 ${fs}px Inter, sans-serif`;
-      while (fs > 7 && st.some(x => ctx.measureText(x.name).width > colW - 6)) { fs -= 0.5; ctx.font = `500 ${fs}px Inter, sans-serif`; }
-      st.forEach((s, i) => {
-        const cx = pad + colW * i + colW / 2, bw = Math.min(40, colW * .55);
-        const over = s.eff > TAKT;
-        const top = yOf(s.eff);
-        const g = ctx.createLinearGradient(0, top, 0, barBot);
-        g.addColorStop(0, over ? C.red : C.blurple); g.addColorStop(1, over ? '#ff9b9e' : C.cyan);
-        ctx.fillStyle = g; rrect(ctx, cx - bw / 2, top, bw, barBot - top, 4); ctx.fill();
-        // value label inside the top of the bar
-        const fsV = Math.min(11, bw / 3.2);
-        ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.font = `700 ${fsV}px Inter, sans-serif`;
-        const lbl = s.eff.toFixed(s.eff % 1 ? 1 : 0) + (ctx.measureText(s.eff.toFixed(s.eff % 1 ? 1 : 0) + 's').width < bw - 4 ? 's' : '');
-        ctx.fillText(lbl, cx, top + fsV + 4);
-
-        // flow row
-        const bx = cx - boxW / 2;
-        for (let k = 0; k < s.q; k++) {
-          ctx.fillStyle = k >= CAP - 1 ? C.red : C.slate2;
-          ctx.fillRect(bx + k * (sq + 2), fy - sq - 5, sq, sq);
+      const { ctx } = view;
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.fillStyle = theme.bg; ctx.fillRect(0, 0, LW, LH);
+      // facility grid
+      ctx.strokeStyle = theme.grid; ctx.lineWidth = 1;
+      for (let x = 0; x <= LW; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, LH); ctx.stroke(); }
+      for (let y = 0; y <= LH; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(LW, y); ctx.stroke(); }
+      // paths with direction markers
+      for (const [a, b] of LINKS) {
+        const A = S[a], B = S[b];
+        if (B.type === 'tool' && !B.enabled) ctx.globalAlpha = .25;
+        if (A.type === 'tool' && !A.enabled) ctx.globalAlpha = .25;
+        const [x0, y0] = outNode(A), [x1, y1] = inNode(B);
+        ctx.strokeStyle = theme.path; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        const ang = Math.atan2(y1 - y0, x1 - x0);
+        for (const k of [0.35, 0.7]) {
+          const px = x0 + (x1 - x0) * k, py = y0 + (y1 - y0) * k;
+          ctx.save(); ctx.translate(px, py); ctx.rotate(ang);
+          ctx.fillStyle = '#3b9be8'; ctx.beginPath(); ctx.moveTo(4, 0); ctx.lineTo(-3, -3); ctx.lineTo(-3, 3); ctx.closePath(); ctx.fill();
+          ctx.restore();
         }
-        s.srv.forEach((v, j) => {
-          const sh = (boxH - (s.n - 1) * 4) / s.n, sy = fy + j * (sh + 4);
-          ctx.fillStyle = '#fff'; rrect(ctx, bx, sy, boxW, sh, 6); ctx.fill();
-          ctx.strokeStyle = over ? 'rgba(229,72,77,.5)' : C.border; ctx.lineWidth = 1; ctx.stroke();
-          if (v.busy) {
-            const p = 1 - Math.max(0, v.rem) / v.dur;
-            ctx.fillStyle = v.rem <= 0 ? 'rgba(229,72,77,.25)' : 'rgba(99,91,255,.16)';
-            rrect(ctx, bx, sy, boxW * Math.min(1, p), sh, 6); ctx.fill();
-            ctx.fillStyle = v.rem <= 0 ? C.red : C.blurple;
-            ctx.beginPath(); ctx.arc(bx + boxW / 2, sy + sh / 2, Math.min(6, sh / 3), 0, 7); ctx.fill();
-          }
-        });
-        if (i < n - 1) {
-          ctx.strokeStyle = C.slate2; ctx.lineWidth = 1;
-          ctx.beginPath(); ctx.moveTo(bx + boxW + 3, fy + boxH / 2); ctx.lineTo(bx + colW - 3, fy + boxH / 2); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      // stations
+      for (const s of Object.values(S)) {
+        const dim = s.type === 'tool' && !s.enabled;
+        ctx.globalAlpha = dim ? .35 : 1;
+        if (s.type !== 'source') { const [ix, iy] = inNode(s); diamond(ctx, ix, iy, 4.5, theme.node); }
+        if (s.type !== 'sink') { const [ox, oy] = outNode(s); diamond(ctx, ox, oy, 4.5, '#2f8fe0'); }
+        // queue line (green) above the object, with waiting parts
+        if (s.type !== 'source' && s.type !== 'sink') {
+          const qy = s.y - 19;
+          ctx.strokeStyle = '#34c759'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(s.x - 22, qy); ctx.lineTo(s.x + 22, qy); ctx.stroke();
+          const waiting = [...s.qA.map(e => e.kind), ...s.qB.map(e => e.kind), ...s.q.map(e => e.kind)];
+          waiting.slice(0, 5).forEach((k, i) => entityGlyph(ctx, s.x + 18 - i * 9, qy - 6, k, 6.5));
+          if (waiting.length > 5) { ctx.fillStyle = theme.sub; ctx.font = '600 9px Inter, sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText('+' + (waiting.length - 5), s.x - 25, qy - 6); }
         }
-        // station name, shrunk to fit its column; parallel stations get a second line
-        ctx.font = `500 ${fs}px Inter, sans-serif`;
-        ctx.fillStyle = C.slate; ctx.textAlign = 'center';
-        ctx.fillText(s.name, cx, fy + boxH + 16);
-        if (s.n > 1) {
-          ctx.fillStyle = C.green; ctx.font = `700 ${Math.min(10, fs)}px Inter, sans-serif`;
-          ctx.fillText(`×${s.n} parallel`, cx, fy + boxH + 30);
+        // body
+        const w = 36, h = 22, x = s.x - w / 2, y = s.y - h / 2;
+        let fill = theme.server;
+        if (s.busy && s.busy.rem > 0 && (s.type !== 'tool' || (s.worker && s.worker.state === 'working'))) fill = '#22a447';
+        if (s.blocked) fill = '#e0a100';
+        if (s.type === 'source') fill = s.blocked ? '#e0a100' : '#22a447';
+        if (s.type === 'buffer') fill = S.swip.q.length >= (S.swip.cap - 1) ? '#e0a100' : theme.server;
+        ctx.fillStyle = fill; rrect(ctx, x, y, w, h, 3); ctx.fill();
+        if (dim) { ctx.setLineDash([3, 3]); ctx.strokeStyle = theme.sub; ctx.lineWidth = 1.2; rrect(ctx, x, y, w, h, 3); ctx.stroke(); ctx.setLineDash([]); }
+        if (hover === s) { ctx.strokeStyle = C.blurple; ctx.lineWidth = 2; rrect(ctx, x - 3, y - 3, w + 6, h + 6, 5); ctx.stroke(); }
+        ctx.fillStyle = '#fff';
+        if (s.type === 'sink') { ctx.fillRect(s.x - 8, s.y - 1.5, 12, 3); ctx.fillRect(s.x + 5, s.y - 6, 3, 12); }
+        else if (s.type === 'buffer') { ctx.font = '700 11px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(S.swip.q.length + '/' + S.swip.cap, s.x, s.y + 0.5); }
+        else { ctx.beginPath(); ctx.moveTo(s.x - 4, s.y - 6); ctx.lineTo(s.x + 6, s.y); ctx.lineTo(s.x - 4, s.y + 6); ctx.closePath(); ctx.fill(); }
+        // progress sliver under busy servers
+        if (s.busy && s.busy.dur) {
+          const p = 1 - Math.max(0, s.busy.rem) / s.busy.dur;
+          ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillRect(x + 3, y + h - 4, (w - 6) * p, 2);
         }
-      });
+        tag(ctx, s, s.label, s.x, s.y + 16);
+        ctx.globalAlpha = 1;
+        if (dim) { ctx.fillStyle = theme.sub; ctx.font = '600 10px Inter, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText('closed', s.x + 34, s.y); }
+      }
+      // parts in motion
+      for (const m of movers) {
+        let d = m.d, i = 0;
+        while (i < m.seg.length - 1 && d > m.seg[i]) { d -= m.seg[i]; i++; }
+        const k = Math.min(1, d / (m.seg[i] || 1)), [ax, ay] = m.pts[i], [bx, by] = m.pts[i + 1];
+        entityGlyph(ctx, ax + (bx - ax) * k, ay + (by - ay) * k, m.ent.kind);
+      }
+      // workers
+      ctx.font = '600 9px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = theme.sub; ctx.fillText('Workers', 455 + (nWorkers - 1) * 11, 22);
+      for (const w of workers) {
+        ctx.fillStyle = w.state === 'working' ? '#1d4ed8' : '#3b82f6';
+        ctx.beginPath(); ctx.arc(w.x, w.y - 6, 3.6, 0, 7); ctx.fill();
+        rrect(ctx, w.x - 4.5, w.y - 1.5, 9, 9, 2.5); ctx.fill();
+        if (w.state === 'walking') { ctx.strokeStyle = 'rgba(59,130,246,.35)'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(w.x, w.y); const t = workSpot(w.st); ctx.lineTo(t[0], t[1]); ctx.stroke(); ctx.setLineDash([]); }
+      }
+      // Simio-style output counter
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = theme.text; ctx.font = '700 20px Inter, sans-serif'; ctx.fillText('CR', 760, 52);
+      ctx.font = '500 14px Inter, sans-serif'; ctx.fillText('Output:', 760, 78);
+      ctx.fillStyle = '#2f6fe0'; ctx.font = '600 20px Inter, sans-serif'; ctx.fillText(String(done), 760, 102);
+      // legend
+      const leg = [['L', 'L panel'], ['R', 'R panel'], ['M', 'minor kit'], ['F', 'floor kit'], ['B', 'bunk']];
+      ctx.font = '500 10.5px Inter, sans-serif'; ctx.textBaseline = 'middle';
+      let lx = 20;
+      for (const [k, t] of leg) { entityGlyph(ctx, lx + 3, 384, k, 7); ctx.fillStyle = theme.sub; ctx.fillText(t, lx + 11, 384.5); lx += ctx.measureText(t).width + 30; }
+      ctx.restore();
     }
-    reset();
+
+    // ---- interaction ----
+    function stationAt(e) {
+      const r = cvs.getBoundingClientRect(), x = (e.clientX - r.left) / scale, y = (e.clientY - r.top) / scale;
+      return Object.values(S).find(s => Math.abs(x - s.x) < 24 && y > s.y - 16 && y < s.y + 34) || null;
+    }
+    cvs.addEventListener('mousemove', e => {
+      hover = stationAt(e);
+      cvs.style.cursor = hover && hover.type === 'tool' ? 'pointer' : 'default';
+      if (!hover) { ui.tip.hidden = true; return; }
+      const s = hover, util = s.proc ? Math.round(s.busyT / Math.max(1, simT) * 100) + '%' : '–';
+      const q = s.q.length + s.qA.length + s.qB.length;
+      let html = `<b>${s.label}</b>`;
+      if (s.type === 'source') html += `<span>New ${s.kind === 'L' ? 'left' : 'right'} panel every ~${s.every} min</span>`;
+      else if (s.type === 'sink') html += `<span>${done} bunks loaded</span>`;
+      else if (s.type === 'buffer') html += `<span>Sequenced WIP buffer · ${S.swip.q.length}/${s.cap} waiting</span>`;
+      else html += `<span>Process ${s.proc} min · utilization ${util} · queue ${q}</span>`;
+      if (s.type === 'tool') html += `<span>${s.enabled ? (s.closing ? 'Closing after this job' : 'Needs a worker · click to close') : 'Closed · click to open'}</span>`;
+      ui.tip.innerHTML = html;
+      ui.tip.hidden = false;
+      const wr = cvs.parentElement.getBoundingClientRect(), cr = cvs.getBoundingClientRect();
+      ui.tip.style.left = Math.min(cr.left - wr.left + s.x * scale - 20, wr.width - 230) + cvs.parentElement.scrollLeft + 'px';
+      ui.tip.style.top = (cr.top - wr.top + (s.y + 38) * scale) + 'px';
+    });
+    cvs.addEventListener('mouseleave', () => { hover = null; ui.tip.hidden = true; });
+    cvs.addEventListener('click', e => {
+      const s = stationAt(e);
+      if (!s || s.type !== 'tool') return;
+      if (!s.enabled) s.enabled = true;
+      else if (s.busy || s.inbound) s.closing = !s.closing;
+      else s.enabled = false;
+      document.querySelectorAll('#line-seg button').forEach(x => x.classList.remove('active'));
+    });
     document.querySelectorAll('#line-seg button').forEach(b => b.addEventListener('click', () => {
       document.querySelectorAll('#line-seg button').forEach(x => x.classList.toggle('active', x === b));
       mode = b.dataset.mode; reset();
     }));
-    addEventListener('resize', () => { view = fit(cvs, 260); });
-    whenVisible(cvs, dt => { step(dt); draw(); });
+    ui.run.addEventListener('click', () => { running = !running; ui.run.textContent = running ? 'Pause' : 'Run'; });
+    document.getElementById('sim-reset').addEventListener('click', () => reset(true));
+    const sp = document.getElementById('sim-speed');
+    sp.addEventListener('input', () => { speed = +sp.value; });
+    speed = +sp.value;
+    const setWorkers = n => {
+      nWorkers = Math.max(1, Math.min(4, n));
+      while (workers.length < nWorkers) { const i = workers.length; workers.push({ i, x: POOL(i)[0], y: POOL(i)[1], state: 'idle', st: null }); }
+      while (workers.length > nWorkers) {
+        const w = workers.pop();
+        if (w.st) { const s = w.st; s.worker = null; requests.unshift(s); }
+      }
+      ui.wc.textContent = nWorkers;
+      document.querySelectorAll('#line-seg button').forEach(x => x.classList.remove('active'));
+    };
+    document.getElementById('w-minus').addEventListener('click', () => setWorkers(nWorkers - 1));
+    document.getElementById('w-plus').addEventListener('click', () => setWorkers(nWorkers + 1));
+
+    readTheme(); layout(); reset();
+    // headless check: run a scenario for `mins` simulated minutes and report throughput
+    window.__line = { run(m, mins) { mode = m; reset(); while (simT < mins) step(0.5); kpis(); const t = doneLog.filter(x => x > WARM); return { out: done, uph: +(t.length / (simT - WARM) * 60).toFixed(3), busiest: ui.bn.textContent }; } };
+    addEventListener('resize', () => { layout(); });
+    addEventListener('themechange', () => { readTheme(); });
+    whenVisible(cvs, dt => {
+      if (running) {
+        let left = dt * speed;
+        while (left > 0) { const h = Math.min(0.5, left); step(h); left -= h; }
+      }
+      kpis();
+      draw();
+    });
   })();
 
   /* =======================================================
@@ -200,12 +444,13 @@
     function draw(ctx, dur, color) {
       const k = Math.min(1, t / dur), n = Math.floor(k * dies.length);
       ctx.clearRect(0, 0, S, S);
-      ctx.fillStyle = '#e9eef5'; ctx.beginPath(); ctx.arc(S / 2, S / 2, R, 0, 7); ctx.fill();
-      ctx.strokeStyle = '#cdd6e2'; ctx.lineWidth = 1.5; ctx.stroke();
+      const dark = document.documentElement.dataset.theme === 'dark';
+      ctx.fillStyle = dark ? '#1d2a3f' : '#e9eef5'; ctx.beginPath(); ctx.arc(S / 2, S / 2, R, 0, 7); ctx.fill();
+      ctx.strokeStyle = dark ? '#33445f' : '#cdd6e2'; ctx.lineWidth = 1.5; ctx.stroke();
       // wafer notch
-      ctx.fillStyle = C.bg; ctx.beginPath(); ctx.arc(S / 2, S / 2 + R, 5, 0, 7); ctx.fill();
+      ctx.fillStyle = dark ? '#131d2e' : C.bg; ctx.beginPath(); ctx.arc(S / 2, S / 2 + R, 5, 0, 7); ctx.fill();
       dies.forEach((d, i) => {
-        ctx.fillStyle = i < n ? (d.bad ? C.red : color) : '#fff';
+        ctx.fillStyle = i < n ? (d.bad ? C.red : color) : (dark ? '#2b3a52' : '#fff');
         ctx.fillRect(d.x + 1, d.y + 1, D - 2, D - 2);
       });
       if (k < 1 && n < dies.length && running) {
@@ -222,6 +467,7 @@
       tb.style.color = kb >= 1 ? C.green : '';
     }
     render();
+    addEventListener('themechange', render);
     const btn = document.getElementById('wafer-run');
     btn.addEventListener('click', () => {
       t = 0; running = true; btn.disabled = true;
@@ -236,78 +482,6 @@
     // auto-run once when first visible
     const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { io.disconnect(); setTimeout(() => btn.click(), 400); } }, { threshold: .6 });
     io.observe(a);
-  })();
-
-  /* =======================================================
-     3) Purdue Flexi Lab — turbofan with spool inertia
-     ======================================================= */
-  (function fan() {
-    const cvs = document.getElementById('fan');
-    if (!cvs) return;
-    let view = fit(cvs, 240);
-    const thr = document.getElementById('throttle'), pill = document.getElementById('n1-pill');
-    let n1 = 0, ang = 0;
-    const BLADES = 22;
-    function draw() {
-      const { ctx, w, h } = view, cx = w / 2, cy = h / 2, R = Math.min(h * .44, w * .3);
-      ctx.clearRect(0, 0, w, h);
-      // nacelle
-      const ng = ctx.createRadialGradient(cx, cy, R * .9, cx, cy, R * 1.18);
-      ng.addColorStop(0, '#2a3f58'); ng.addColorStop(.5, '#c7d2df'); ng.addColorStop(1, '#eef2f7');
-      ctx.fillStyle = ng; ctx.beginPath(); ctx.arc(cx, cy, R * 1.18, 0, 7); ctx.fill();
-      ctx.fillStyle = '#13263d'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
-      // motion blur disc at speed
-      const blur = Math.min(1, n1 / 70);
-      ctx.save(); ctx.translate(cx, cy);
-      for (let i = 0; i < BLADES; i++) {
-        ctx.save(); ctx.rotate(ang + i * Math.PI * 2 / BLADES);
-        const bg = ctx.createLinearGradient(0, 0, R, 0);
-        bg.addColorStop(0, '#8fa3ba'); bg.addColorStop(1, '#d7e0ea');
-        ctx.fillStyle = bg; ctx.globalAlpha = 1 - blur * .75;
-        ctx.beginPath();
-        ctx.moveTo(R * .22, -3);
-        ctx.quadraticCurveTo(R * .6, -R * .16, R * .97, -R * .05);
-        ctx.lineTo(R * .97, R * .07);
-        ctx.quadraticCurveTo(R * .6, -R * .02, R * .22, 6);
-        ctx.closePath(); ctx.fill();
-        ctx.restore();
-      }
-      ctx.globalAlpha = blur * .55;
-      const dg = ctx.createRadialGradient(0, 0, R * .2, 0, 0, R);
-      dg.addColorStop(0, '#9fb0c3'); dg.addColorStop(1, '#5b708a');
-      ctx.fillStyle = dg; ctx.beginPath(); ctx.arc(0, 0, R * .97, 0, 7); ctx.fill();
-      ctx.globalAlpha = 1;
-      // spinner with swirl mark
-      ctx.rotate(ang);
-      const sg = ctx.createRadialGradient(-R * .06, -R * .06, 2, 0, 0, R * .22);
-      sg.addColorStop(0, '#ffffff'); sg.addColorStop(1, '#9aa9bb');
-      ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(0, 0, R * .22, 0, 7); ctx.fill();
-      ctx.strokeStyle = C.navy; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(0, 0, R * .12, 0, Math.PI * .9); ctx.stroke();
-      ctx.restore();
-      // N1 gauge
-      const gx = w - 56, gy = h - 50, gr = 32;
-      ctx.lineWidth = 6; ctx.lineCap = 'round';
-      ctx.strokeStyle = C.border; ctx.beginPath(); ctx.arc(gx, gy, gr, Math.PI * .75, Math.PI * 2.25); ctx.stroke();
-      ctx.strokeStyle = C.blurple; ctx.beginPath(); ctx.arc(gx, gy, gr, Math.PI * .75, Math.PI * (.75 + 1.5 * n1 / 100)); ctx.stroke();
-      ctx.strokeStyle = C.orange; ctx.lineWidth = 2;
-      const ta = Math.PI * (.75 + 1.5 * thr.value / 100);
-      ctx.beginPath(); ctx.moveTo(gx + Math.cos(ta) * (gr - 7), gy + Math.sin(ta) * (gr - 7)); ctx.lineTo(gx + Math.cos(ta) * (gr + 7), gy + Math.sin(ta) * (gr + 7)); ctx.stroke();
-      ctx.lineCap = 'butt';
-      ctx.fillStyle = C.navy; ctx.font = '600 13px Inter, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(Math.round(n1) + '%', gx, gy + 5);
-      ctx.fillStyle = C.slate2; ctx.font = '500 10px Inter, sans-serif'; ctx.fillText('N1', gx, gy + 34);
-      ctx.textAlign = 'left'; ctx.fillStyle = C.slate2; ctx.font = '500 11px Inter, sans-serif';
-      ctx.fillText('● target  ', 14, h - 14); ctx.fillStyle = C.orange; ctx.fillText('●', 14, h - 14);
-    }
-    addEventListener('resize', () => { view = fit(cvs, 240); });
-    whenVisible(cvs, dt => {
-      const target = +thr.value;
-      const tau = target > n1 ? 1.6 : 2.6; // spool-up faster than spool-down
-      n1 += (target - n1) * (1 - Math.exp(-dt / tau));
-      ang += (n1 / 100) * 26 * dt;
-      pill.textContent = `N1 ${Math.round(n1)}%`;
-      draw();
-    });
   })();
 
   /* =======================================================

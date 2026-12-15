@@ -111,6 +111,20 @@
   }, { threshold: .5 });
   counters.forEach(c => cio.observe(c));
 
+  // ---------- Light / dark theme ----------
+  const root = document.documentElement, toggle = document.getElementById('theme-toggle');
+  function setTheme(t, save) {
+    root.dataset.theme = t;
+    if (save) localStorage.setItem('theme', t);
+    toggle.setAttribute('aria-label', t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+    dispatchEvent(new Event('themechange'));
+  }
+  setTheme(root.dataset.theme || 'light', false);
+  toggle.addEventListener('click', () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark', true));
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
+    if (!localStorage.getItem('theme')) setTheme(e.matches ? 'dark' : 'light', false);
+  });
+
   // ---------- Experience "See more" ----------
   document.querySelectorAll('.xp-toggle').forEach(btn => {
     const panel = document.getElementById(btn.getAttribute('aria-controls'));

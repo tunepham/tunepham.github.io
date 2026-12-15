@@ -135,14 +135,162 @@ async function main() {
     arm.rotation.y = yaw; Object.assign(q, save); applyQ();
     return v;
   })();
-  // Measured jaw gap (world units) vs. gripper joint angle, from the model's meshes.
-  const GAP = [[-0.17, 0.02], [0, 0.153], [0.3, 0.264], [0.6, 0.348], [1.0, 0.51]];
   const GRIP_OPEN = 1.0;
-  function gripForGap(w) {
-    for (let i = 1; i < GAP.length; i++) {
-      if (w <= GAP[i][1]) { const [a0, g0] = GAP[i - 1], [a1, g1] = GAP[i]; return a0 + (a1 - a0) * (w - g0) / (g1 - g0); }
+
+  // ---------------- Mesh-based geometry: jaw contact + collision model ----------------
+  // Unique mesh vertices of a link, in that link's own frame (meters).
+  function linkVerts(link, filter = () => true) {
+    const seen = new Set(), out = [], v = new THREE.Vector3();
+    for (const m of link.children) {
+      if (!m.isMesh || !filter(m)) continue;
+      m.updateMatrix();
+      const p = m.geometry.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        v.fromBufferAttribute(p, i).applyMatrix4(m.matrix);
+        const key = `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
+        if (seen.has(key)) continue;
+        seen.add(key); out.push(v.x, v.y, v.z);
+      }
     }
-    return GRIP_OPEN;
+    return new Float32Array(out);
+  }
+  // Transform link-frame points to world space (into a reusable buffer).
+  function toWorld(link, local, outBuf) {
+    const e = link.matrixWorld.elements;
+    for (let i = 0; i < local.length; i += 3) {
+      const x = local[i], y = local[i + 1], z = local[i + 2];
+      outBuf[i] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      outBuf[i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      outBuf[i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+    }
+    return outBuf;
+  }
+  // Jaw surfaces: the fixed jaw is part of gripper_link, the moving jaw is its own link.
+  const jawLink = so.links.moving_jaw_so101_v1_link;
+  const JAW = {
+    fixed: { link: gripperLink, local: linkVerts(gripperLink, m => m.userData.part.startsWith('wrist_roll_follower')) },
+    moving: { link: jawLink, local: linkVerts(jawLink) },
+  };
+  for (const j of Object.values(JAW)) j.world = new Float32Array(j.local.length);
+  // Signed distance from a world point to an object's surface (negative = inside).
+  function objSDF(obj, inv, x, y, z) {
+    const e = inv.elements;
+    const lx = e[0] * x + e[4] * y + e[8] * z + e[12], ly = e[1] * x + e[5] * y + e[9] * z + e[13], lz = e[2] * x + e[6] * y + e[10] * z + e[14];
+    if (obj.shape === 'ball') return Math.hypot(lx, ly, lz) - obj.half;
+    if (obj.shape === 'cylinder') {
+      const dx = Math.hypot(lx, lz) - obj.half, dy = Math.abs(ly) - obj.h / 2;
+      return Math.min(Math.max(dx, dy), 0) + Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
+    }
+    const qx = Math.abs(lx) - obj.half, qy = Math.abs(ly) - obj.h / 2, qz = Math.abs(lz) - obj.half;
+    return Math.min(Math.max(qx, qy, qz), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
+  }
+  const _inv = new THREE.Matrix4();
+  // Closest approach (world units) of a jaw to an object; negative means the jaw is inside it.
+  function jawGap(which, obj) {
+    arm.updateMatrixWorld(true);
+    obj.mesh.updateMatrixWorld(true);
+    _inv.copy(obj.mesh.matrixWorld).invert();
+    const j = JAW[which], w = toWorld(j.link, j.local, j.world);
+    let min = Infinity;
+    for (let i = 0; i < w.length; i += 3) min = Math.min(min, objSDF(obj, _inv, w[i], w[i + 1], w[i + 2]));
+    return min;
+  }
+  // Gripper angle at which the moving jaw just touches the object (found by bisection).
+  const SQUEEZE = 0.004;
+  function gripAtContact(obj) {
+    const g0 = q.grip;
+    let lo = lim('grip').lower, hi = GRIP_OPEN;
+    for (let it = 0; it < 18; it++) {
+      const mid = (lo + hi) / 2;
+      q.grip = mid; applyQ();
+      if (jawGap('moving', obj) < -SQUEEZE) lo = mid; else hi = mid;
+    }
+    q.grip = g0; applyQ();
+    return hi;
+  }
+
+  // Collision model: each link's surface is covered by small spheres (1 cm voxels of its mesh vertices).
+  // Links that share a joint are never tested against each other; everything is tested against the floor.
+  const COLL = [
+    ['base_link', 'base'], ['shoulder_link', 'shoulder'], ['upper_arm_link', 'upper arm'], ['lower_arm_link', 'forearm'],
+    ['wrist_link', 'wrist'], ['gripper_link', 'gripper'], ['moving_jaw_so101_v1_link', 'jaw'],
+  ].map(([name, label]) => {
+    const link = so.links[name], local = linkVerts(link), CELL = 0.01, cells = new Map();
+    for (let i = 0; i < local.length; i += 3) {
+      const key = `${Math.floor(local[i] / CELL)},${Math.floor(local[i + 1] / CELL)},${Math.floor(local[i + 2] / CELL)}`;
+      let c = cells.get(key);
+      if (!c) cells.set(key, (c = []));
+      c.push(local[i], local[i + 1], local[i + 2]);
+    }
+    const sph = [];
+    for (const pts of cells.values()) {
+      let cx = 0, cy = 0, cz = 0;
+      const n = pts.length / 3;
+      for (let i = 0; i < pts.length; i += 3) { cx += pts[i]; cy += pts[i + 1]; cz += pts[i + 2]; }
+      cx /= n; cy /= n; cz /= n;
+      let r = 0;
+      for (let i = 0; i < pts.length; i += 3) r = Math.max(r, Math.hypot(pts[i] - cx, pts[i + 1] - cy, pts[i + 2] - cz));
+      sph.push(cx, cy, cz, r * SCALE);
+    }
+    const centers = new Float32Array(sph.filter((_, i) => i % 4 !== 3));
+    const radii = new Float32Array(sph.filter((_, i) => i % 4 === 3));
+    return { name, label, link, local, wverts: new Float32Array(local.length), centers, radii, wc: new Float32Array(centers.length), bc: new THREE.Vector3(), br: 0 };
+  });
+  const parentOf = {};
+  for (const j of Object.values(so.joints)) parentOf[j.child] = j.parent;
+  const COLL_PAIRS = [];
+  for (let a = 0; a < COLL.length; a++) for (let b = a + 1; b < COLL.length; b++) {
+    const A = COLL[a].name, B = COLL[b].name;
+    if (parentOf[A] === B || parentOf[B] === A) continue;
+    COLL_PAIRS.push([COLL[a], COLL[b]]);
+  }
+  const CONTACT_TOL = 0.04; // spheres over-cover the surface slightly; allow that much overlap
+  function updateCollWorld(L) {
+    toWorld(L.link, L.centers, L.wc);
+    let x = 0, y = 0, z = 0;
+    const n = L.wc.length / 3;
+    for (let i = 0; i < L.wc.length; i += 3) { x += L.wc[i]; y += L.wc[i + 1]; z += L.wc[i + 2]; }
+    L.bc.set(x / n, y / n, z / n);
+    let r = 0;
+    for (let i = 0, k = 0; i < L.wc.length; i += 3, k++) r = Math.max(r, Math.hypot(L.wc[i] - L.bc.x, L.wc[i + 1] - L.bc.y, L.wc[i + 2] - L.bc.z) + L.radii[k]);
+    L.br = r;
+  }
+  // Returns the first contact found ({a, b} labels) or null.
+  function findCollision() {
+    arm.updateMatrixWorld(true);
+    COLL.forEach(updateCollWorld);
+    // floor: test the actual mesh vertices of every moving link
+    for (let k = 1; k < COLL.length; k++) {
+      const L = COLL[k];
+      if (L.bc.y - L.br > 0) continue;
+      const w = toWorld(L.link, L.local, L.wverts);
+      for (let i = 1; i < w.length; i += 3) if (w[i] < 0) return { a: L.label, b: 'table', links: [L] };
+    }
+    for (const [A, B] of COLL_PAIRS) {
+      if (A.bc.distanceTo(B.bc) > A.br + B.br) continue;
+      const ca = A.wc, cb = B.wc;
+      for (let i = 0, ia = 0; i < ca.length; i += 3, ia++) {
+        const ax = ca[i], ay = ca[i + 1], az = ca[i + 2], ra = A.radii[ia];
+        if (Math.hypot(ax - B.bc.x, ay - B.bc.y, az - B.bc.z) > ra + B.br) continue;
+        for (let j = 0, ib = 0; j < cb.length; j += 3, ib++) {
+          const d = Math.hypot(ax - cb[j], ay - cb[j + 1], az - cb[j + 2]);
+          if (d < ra + B.radii[ib] - CONTACT_TOL) return { a: A.label, b: B.label, links: [A, B] };
+        }
+      }
+    }
+    return null;
+  }
+  // Briefly tint the links that touched.
+  const flashMat = new THREE.MeshStandardMaterial({ color: 0xff6b5a, emissive: 0xff2d1a, emissiveIntensity: 0.35, roughness: 0.5 });
+  const flashing = new Map();
+  function flashContact(hit) {
+    for (const L of hit.links) {
+      const meshes = L.link.children.filter(c => c.isMesh);
+      if (!flashing.has(L)) flashing.set(L, meshes.map(m => [m, m.material]));
+      meshes.forEach(m => { m.material = flashMat; });
+      clearTimeout(L.flashT);
+      L.flashT = setTimeout(() => { (flashing.get(L) || []).forEach(([m, mt]) => { m.material = mt; }); flashing.delete(L); }, 450);
+    }
   }
 
   // Damped least-squares IK on the real chain: fingertip position, with the gripper pointing down as a softer goal
@@ -208,6 +356,14 @@ async function main() {
       }
       const d = jawDirWorld(); d.y = 0; d.normalize();
       tipT = new THREE.Vector3(c.x, y, c.z).addScaledVector(d, -(obj.half + 0.01));
+    }
+    // Refine against the real meshes: slide the fixed jaw until its face rests on the object.
+    for (let it = 0; it < 4; it++) {
+      Object.assign(q, solveIK(tipT, 40)); applyQ();
+      const gap = jawGap('fixed', obj);
+      if (Math.abs(gap - 0.002) < 0.001) break;
+      const d = jawDirWorld(); d.y = 0; d.normalize();
+      tipT.addScaledVector(d, gap - 0.002);
     }
     const res = { tip: tipT, roll: q.roll };
     Object.assign(q, save); applyQ();
@@ -364,8 +520,8 @@ async function main() {
     for (let i = tweens.length - 1; i >= 0; i--) {
       const tw = tweens[i];
       const k = Math.min(1, (now - tw.t0) / tw.dur);
-      tw.update(ease(k), k);
-      if (k >= 1) { tweens.splice(i, 1); tw.res(); }
+      const stop = tw.update(ease(k), k) === false; // an update can end its tween early (e.g. on contact)
+      if (k >= 1 || stop) { tweens.splice(i, 1); tw.res(stop); }
     }
   }
   // Cartesian path in cylindrical coords with a smooth lift bump (and optional CEM noise).
@@ -384,13 +540,22 @@ async function main() {
   function followPath(fn, dur, roll0, roll1) {
     return tween(dur, e => setTip(fn(e), roll0 === undefined ? undefined : lerp(roll0, roll1, e)));
   }
-  function moveJoints(target, dur) {
+  // Joint-space move. With guard, the arm stops at the first contact (self or table) instead of passing through.
+  let lastHit = null;
+  function moveJoints(target, dur, guard = false) {
     const from = { ...q };
     target = { ...target };
     target.pan = from.pan + wrapPi(target.pan - from.pan);
+    const startsInContact = guard && !!findCollision();
+    lastHit = null;
     return tween(dur, e => {
+      const prev = { ...q };
       for (const k of Object.keys(target)) q[k] = lerp(from[k], target[k], e);
       applyQ();
+      if (guard && !startsInContact) {
+        const hit = findCollision();
+        if (hit) { Object.assign(q, prev); applyQ(); lastHit = hit; flashContact(hit); return false; }
+      }
     });
   }
   const setGrip = (g, dur = 320) => { const g0 = q.grip; return tween(dur, e => { q.grip = lerp(g0, g, e); applyQ(); }); };
@@ -415,6 +580,15 @@ async function main() {
   }
   function resetSteps() { Object.keys(steps).forEach(k => setStep(k, null, '')); }
   function setBadge(text, isBusy) { badge.textContent = text; badge.classList.toggle('busy', !!isBusy); }
+  let contactLogT = 0, contactKey = '';
+  function reportContact(hit) {
+    const key = hit.a + hit.b, now = performance.now();
+    setBadge(`Contact: ${hit.a} ↔ ${hit.b}`);
+    clearTimeout(reportContact.t);
+    reportContact.t = setTimeout(() => { if (!busy) setBadge('Idle'); }, 1400);
+    if (key !== contactKey || now - contactLogT > 1500) log(`collide ✗ ${hit.a} touches the ${hit.b}, motion stopped`, 'warn');
+    contactKey = key; contactLogT = now;
+  }
 
   // Energy chart
   const ec = $('energy-chart'), eVal = $('energy-val');
@@ -621,7 +795,8 @@ async function main() {
     await setGrip(GRIP_OPEN, 250);
     await followPath(arcPath(legs[0][0], preGrasp, 0.3), pathDur(legs[0][0], preGrasp), q.roll, grasp.roll);
     await followPath(arcPath(preGrasp, graspC, 0), 650);
-    const closed = gripForGap(obj.half * 2 - 0.01);
+    // close until the moving jaw meets the object's surface (measured on the meshes at this exact pose)
+    const closed = gripAtContact(obj);
     await setGrip(closed, 380);
     gripperLink.attach(obj.mesh);
     log(`exec    ▸ grasp ${obj.color} ${obj.shape}  (gripper ${(closed * 57.3).toFixed(0)}°)`);
@@ -729,8 +904,23 @@ async function main() {
     const inp = row.querySelector('input'), out = row.querySelectorAll('span')[1];
     inp.addEventListener('input', () => {
       if (busy) return;
-      q[s.k] = inp.value / DEG;
-      applyQ();
+      const prev = q[s.k], target = inp.value / DEG;
+      const wasInContact = !!findCollision();
+      q[s.k] = target; applyQ();
+      const hit = !wasInContact && findCollision();
+      if (hit) {
+        // parts can't pass through each other or the table: stop at the point of contact
+        let ok = prev, bad = target;
+        for (let it = 0; it < 12; it++) {
+          const mid = (ok + bad) / 2;
+          q[s.k] = mid; applyQ();
+          if (findCollision()) bad = mid; else ok = mid;
+        }
+        q[s.k] = ok; applyQ();
+        inp.value = ok * DEG;
+        flashContact(hit);
+        reportContact(hit);
+      }
     });
     return { s, inp, out };
   });
@@ -766,7 +956,8 @@ async function main() {
     marker.position.set(p.x, 0.01, p.z); marker.visible = true;
     setBusy(true);
     const target = solveIK(fromCyl(c), 60);
-    await moveJoints(target, 900);
+    await moveJoints(target, 900, true);
+    if (lastHit) { reportContact(lastHit); setBusy(false); setTimeout(() => { marker.visible = false; }, 600); return; }
     log(`ik      ▸ reach (${(p.x * CM).toFixed(1)}, ${(c.y * CM).toFixed(1)}, ${(p.z * CM).toFixed(1)}) cm  pan=${(wrapPi(target.pan) * DEG).toFixed(1)}°  lift=${(target.lift * DEG).toFixed(1)}°  elbow=${(target.elbow * DEG).toFixed(1)}°`, 'acc');
     setBusy(false);
     setTimeout(() => { marker.visible = false; }, 600);
@@ -807,7 +998,7 @@ async function main() {
   syncSliders();
 
   // expose for debugging in the console
-  window.__arm = { q, so, solveIK, planGrasp, tipWorld, toCyl, fromCyl, objects, runCommand };
+  window.__arm = { q, so, solveIK, planGrasp, tipWorld, toCyl, fromCyl, objects, runCommand, applyQ, jawGap, findCollision, gripAtContact, COLL_PAIRS: () => COLL_PAIRS.map(([a, b]) => a.label + '|' + b.label) };
 }
 
 main();

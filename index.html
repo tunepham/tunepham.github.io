@@ -8,7 +8,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="assets/css/style.css?v=6" />
+  <script>
+    (function () {
+      var t = localStorage.getItem('theme');
+      if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/css/style.css?v=18" />
   <script type="importmap">
     {
       "imports": {
@@ -30,7 +37,13 @@
       <a href="#projects">Projects</a>
       <a href="#skills">Skills</a>
     </nav>
+    <div class="nav-right">
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark mode" title="Toggle dark mode">
+      <svg class="i-moon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg>
+      <svg class="i-sun" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+    </button>
     <a class="btn btn-ghost-pill" href="#contact">Contact <svg class="hover-arrow" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path class="ha-line" d="M0 5h7"></path><path class="ha-tip" d="M1 1l4 4-4 4"></path></svg></a>
+    </div>
   </div>
 </header>
 
@@ -159,7 +172,7 @@
     <div class="section-head">
       <p class="eyebrow">Experience</p>
       <h2>From factory floors to robot arms.</h2>
-      <p class="section-sub">Most of my work so far has been about making physical systems measurable, simulatable and faster. Every role below has a small interactive model you can play with.</p>
+      <p class="section-sub">Most of my work so far has been about making physical systems measurable, simulatable and faster. Every role below has an interactive model you can play with.</p>
     </div>
 
     <!-- LeRobot -->
@@ -171,11 +184,11 @@
         <div class="xp-chips"><span>World-model planning</span><span>VLA pipeline</span><span>6-DoF arm</span></div>
         <div class="xp-more" id="xp-more-lerobot">
           <div class="xp-more-inner">
-            <ul class="xp-list">
-              <li>Implemented <b>world-model-based planning in latent space</b> for the LeRobot ecosystem, adding a planning approach next to its reactive imitation policies.</li>
-              <li>Introduced a <b>VLA pipeline</b> that combines a YOLOe model and the V-JEPA architecture with a <b>6-DoF arm</b> for pick-and-place.</li>
-              <li>Documented an example of <b>voice-commanded manipulation</b> on low-cost hardware, with Linux setup steps.</li>
-            </ul>
+            <div class="xp-detail">
+              <p>Implemented <b>world-model-based planning in latent space</b> for the LeRobot ecosystem, adding a planning approach next to its reactive imitation policies.</p>
+              <p>Introduced a <b>VLA pipeline</b> that combines a YOLOe model and the V-JEPA architecture with a <b>6-DoF arm</b> for pick-and-place.</p>
+              <p>Documented an example of <b>voice-commanded manipulation</b> on low-cost hardware, with Linux setup steps.</p>
+            </div>
             <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Latent planning</span><span>V-JEPA</span><span>YOLOe</span><span>Voice control</span><span>Linux</span></div>
           </div>
         </div>
@@ -200,7 +213,7 @@
     </article>
 
     <!-- Boeing -->
-    <article class="xp-row reverse">
+    <article class="xp-row wide">
       <div class="xp-copy">
         <div class="xp-meta"><span class="xp-co">Boeing</span><span class="xp-date">Jan – May 2026 · Charleston, SC</span></div>
         <h3>Process Engineer Intern</h3>
@@ -208,31 +221,41 @@
         <div class="xp-chips"><span>+33% UPH</span><span>3 bottlenecks resolved</span><span>50+ components</span></div>
         <div class="xp-more" id="xp-more-boeing">
           <div class="xp-more-inner">
-            <ul class="xp-list">
-              <li>Designed a <b>digital twin</b> of an aircraft-interiors manufacturing line with modular, parallel workstation flows and configurable material-flow paths.</li>
-              <li>Built a <b>capacity model</b> with bottleneck identification that raised line throughput and <b>UPH by 33%</b>, resolving <b>3 bottlenecks</b> and improving OEE.</li>
-              <li>Created standard work and sensitivity models across <b>50+ components</b> for cross-site benchmarking of assembly flows.</li>
-            </ul>
+            <div class="xp-detail">
+              <p>Designed a <b>digital twin</b> of an aircraft-interiors manufacturing line with modular, parallel workstation flows and configurable material-flow paths.</p>
+              <p>Built a <b>capacity model</b> with bottleneck identification that raised line throughput and <b>UPH by 33%</b>, resolving <b>3 bottlenecks</b> and improving OEE.</p>
+              <p>Created standard work and sensitivity models across <b>50+ components</b> for cross-site benchmarking of assembly flows.</p>
+            </div>
             <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Digital twin</span><span>Capacity modeling</span><span>Line balancing</span><span>Standard work</span><span>Sensitivity analysis</span></div>
           </div>
         </div>
         <button class="xp-toggle" type="button" aria-expanded="false" aria-controls="xp-more-boeing"><span>See more</span><svg class="xp-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
       </div>
-      <div class="xp-card">
+      <div class="xp-card simio-card">
         <div class="card-head">
-          <div class="card-title">Line balancing simulator</div>
+          <div class="card-title">CR bunk line · animated from the Simio model</div>
           <div class="seg" id="line-seg">
             <button class="active" data-mode="before">Current line</button>
             <button data-mode="after">Rebalanced</button>
           </div>
         </div>
-        <canvas id="line-sim" height="260"></canvas>
-        <div class="kpis">
-          <div><span class="kpi-label">Simulated UPH</span><span class="kpi-val" id="kpi-uph">–</span></div>
-          <div><span class="kpi-label">Bottleneck cycle</span><span class="kpi-val" id="kpi-ct">–</span></div>
-          <div><span class="kpi-label">Stations over takt</span><span class="kpi-val" id="kpi-bn">–</span></div>
+        <div class="sim-toolbar">
+          <button class="btn btn-small" id="sim-run" type="button">Pause</button>
+          <button class="btn btn-small btn-outline" id="sim-reset" type="button">Restart</button>
+          <label class="sim-ctl">Speed <input type="range" id="sim-speed" min="10" max="240" value="60" /></label>
+          <span class="sim-ctl">Workers
+            <span class="stepper"><button id="w-minus" type="button" aria-label="Fewer workers">−</button><b id="w-count">2</b><button id="w-plus" type="button" aria-label="More workers">+</button></span>
+          </span>
+          <span class="sim-clock" id="sim-clock">Day 1 · 06:00</span>
         </div>
-        <p class="card-foot">Illustrative discrete-event model. Station times are made up, but the 33% UPH gain matches the real result.</p>
+        <div class="sim-wrap"><canvas id="line-sim"></canvas><div class="sim-tip" id="sim-tip" hidden></div></div>
+        <div class="kpis kpis-4">
+          <div><span class="kpi-label">Bunks out</span><span class="kpi-val" id="kpi-out">0</span></div>
+          <div><span class="kpi-label">Simulated UPH</span><span class="kpi-val" id="kpi-uph">–</span></div>
+          <div><span class="kpi-label">Busiest station</span><span class="kpi-val kpi-small" id="kpi-bn">–</span></div>
+          <div><span class="kpi-label">WIP in line</span><span class="kpi-val" id="kpi-wip">–</span></div>
+        </div>
+        <p class="card-foot">Click a ToolStation to open or close it, change the crew size, and hover any station for its stats. The layout and flow follow the Simio model of the CR line. Process times are illustrative, but the rebalanced line gives the same ~33% UPH gain as the real result.</p>
       </div>
     </article>
 
@@ -245,11 +268,11 @@
         <div class="xp-chips"><span>−47% cycle time</span><span>−2 weeks lead time</span><span>+15% crack detection</span></div>
         <div class="xp-more" id="xp-more-infineon">
           <div class="xp-more-inner">
-            <ul class="xp-list">
-              <li>Developed proprietary <b>data-analysis software</b> for test equipment, cutting die-testing <b>cycle time by 47%</b> and product lead time by <b>2 weeks</b>.</li>
-              <li>Trained an internal model on test data that improved early detection of <b>cracks by 15%</b> and <b>failed samples by 13%</b>.</li>
-              <li>Maintained standard work and web-based reporting systems for quality control across the line.</li>
-            </ul>
+            <div class="xp-detail">
+              <p>Developed proprietary <b>data-analysis software</b> for test equipment, cutting die-testing <b>cycle time by 47%</b> and product lead time by <b>2 weeks</b>.</p>
+              <p>Trained an internal model on test data that improved early detection of <b>cracks by 15%</b> and <b>failed samples by 13%</b>.</p>
+              <p>Maintained standard work and web-based reporting systems for quality control across the line.</p>
+            </div>
             <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Data analysis</span><span>Machine learning</span><span>Failure analysis</span><span>Quality control</span><span>Web reporting</span></div>
           </div>
         </div>
@@ -269,7 +292,7 @@
     </article>
 
     <!-- Purdue Flexi Lab -->
-    <article class="xp-row reverse">
+    <article class="xp-row wide">
       <div class="xp-copy">
         <div class="xp-meta"><span class="xp-co">Purdue Flexi Lab</span><span class="xp-date">May 2025 – Aug 2026 · West Lafayette, IN</span></div>
         <h3>Undergraduate Researcher</h3>
@@ -277,24 +300,35 @@
         <div class="xp-chips"><span>+20% rendering speed</span><span>100+ CAD parts</span></div>
         <div class="xp-more" id="xp-more-flexi">
           <div class="xp-more-inner">
-            <ul class="xp-list">
-              <li>Optimized simulation and rendering of <b>jet-engine digital twins by 20%</b> for edge devices, supporting factory simulation and layout validation.</li>
-              <li>Integrated interactive assets with <b>physical attributes</b> into simulated scenes for more realism.</li>
-              <li>Modeled <b>100+ parts in SOLIDWORKS</b>, including a jet engine and a yoke controller.</li>
-            </ul>
+            <div class="xp-detail">
+              <p>Optimized simulation and rendering of <b>jet-engine digital twins by 20%</b> for edge devices, supporting factory simulation and layout validation.</p>
+              <p>Integrated interactive assets with <b>physical attributes</b> into simulated scenes for more realism.</p>
+              <p>Modeled <b>100+ parts in SOLIDWORKS</b>, including a jet engine and a yoke controller.</p>
+            </div>
             <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Digital twins</span><span>Rendering optimization</span><span>Physics-based assets</span><span>SOLIDWORKS</span></div>
           </div>
         </div>
         <button class="xp-toggle" type="button" aria-expanded="false" aria-controls="xp-more-flexi"><span>See more</span><svg class="xp-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
       </div>
-      <div class="xp-card">
+      <div class="xp-card engine-card">
         <div class="card-head">
-          <div class="card-title">Turbofan twin · spool dynamics</div>
-          <span class="pill" id="n1-pill">N1 0%</span>
+          <div class="card-title">Afterburning turbofan · 3D sandbox</div>
+          <div class="eng-hud">
+            <span>N1 <b id="eng-n1">0%</b></span><span>EGT <b id="eng-egt">–</b></span><span>Thrust <b id="eng-thrust">0 kN</b></span><span>AB <b id="eng-ab">OFF</b></span>
+          </div>
         </div>
-        <canvas id="fan" height="240"></canvas>
-        <label class="throttle">Throttle <input type="range" id="throttle" min="0" max="100" value="35" /></label>
-        <p class="card-foot">The fan has rotational inertia, so it spools up and down with lag instead of jumping to the throttle setting.</p>
+        <div class="engine-vp" id="engine-vp" tabindex="0" aria-label="3D jet engine sandbox. Drag to orbit, drag the engine to move it, W A S D to walk, Q and E to rotate the engine, up and down arrows for throttle.">
+          <div class="vp-fallback" id="engine-fallback" hidden>This demo needs WebGL.</div>
+          <button class="vp-reset" id="eng-reset" type="button">Reset</button>
+          <div class="eng-help">Drag to orbit · scroll to zoom · drag the engine to move it<span class="kbd-help"><br />Click here, then <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Q</kbd><kbd>E</kbd> turn engine · <kbd>↑</kbd><kbd>↓</kbd> throttle</span></div>
+        </div>
+        <div class="eng-controls">
+          <label class="throttle">Throttle
+            <span class="thr-track"><input type="range" id="eng-throttle" min="0" max="100" value="30" /><i class="ab-zone" aria-hidden="true">AB</i></span>
+          </label>
+          <button class="btn btn-small ab-btn" id="eng-ab-btn" type="button">Afterburner</button>
+        </div>
+        <p class="card-foot">A procedural model of the SOLIDWORKS engine. The fan has spool inertia, the nozzle petals open in afterburner, and the exhaust pushes the cones and crates on the pad.</p>
       </div>
     </article>
   </div>
@@ -391,8 +425,9 @@
   <footer class="container footer">© <span id="year"></span> Tung Pham · West Lafayette, IN</footer>
 </section>
 
-<script src="assets/js/site.js?v=6"></script>
-<script src="assets/js/widgets.js?v=6"></script>
-<script type="module" src="assets/js/arm-demo.js?v=6"></script>
+<script src="assets/js/site.js?v=18"></script>
+<script src="assets/js/widgets.js?v=18"></script>
+<script type="module" src="assets/js/arm-demo.js?v=18"></script>
+<script type="module" src="assets/js/engine-demo.js?v=18"></script>
 </body>
 </html>
