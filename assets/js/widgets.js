@@ -52,7 +52,7 @@
       ],
     };
     const CAP = 5, SPEED = 40, WARM = 60;
-    let mode = "before", st, simT, done, doneAfterWarm, view = fit(cvs, 230);
+    let mode = "before", st, simT, done, doneAfterWarm, view = fit(cvs, 260);
     const uphEl = document.getElementById('kpi-uph'), ctEl = document.getElementById('kpi-ct'), bnEl = document.getElementById('kpi-bn');
 
     function reset() {
@@ -98,30 +98,47 @@
     function draw() {
       const { ctx, w, h } = view;
       ctx.clearRect(0, 0, w, h);
-      const n = st.length, pad = 18, colW = (w - pad * 2) / n;
-      const barTop = 26, barBot = 112, maxCT = 70;
+      // Layout: header row, bar chart (takt label in its own right gutter), flow row, names.
+      const n = st.length, pad = 16, GUT = 60;
+      const chartR = w - pad - GUT, colW = (chartR - pad) / n;
+      const barTop = 48, barBot = 132, maxCT = 70;
       const yOf = v => barBot - (v / maxCT) * (barBot - barTop);
-      // takt line
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left'; ctx.fillStyle = C.slate2; ctx.font = '500 11px Inter, sans-serif';
+      ctx.fillText('Effective cycle time per station', pad, 16);
+      ctx.textAlign = 'right'; ctx.fillText(`finished: ${done}`, w - pad, 16);
+      // takt line sits behind the bars; its label lives in the right gutter
+      const ty = yOf(TAKT);
       ctx.strokeStyle = C.orange; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(pad - 6, yOf(TAKT)); ctx.lineTo(w - pad + 6, yOf(TAKT)); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle = C.orange; ctx.font = '600 11px Inter, sans-serif'; ctx.textAlign = 'right';
-      ctx.fillText(`takt ${TAKT}s`, w - pad, yOf(TAKT) - 5);
+      ctx.beginPath(); ctx.moveTo(pad, ty); ctx.lineTo(chartR + 4, ty); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = C.orange; ctx.font = '600 11px Inter, sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('takt', chartR + 10, ty - 2);
+      ctx.fillText(`${TAKT}s`, chartR + 10, ty + 11);
+
+      const fy = 166, boxW = Math.min(56, colW * .72), boxH = 44;
+      const sq = Math.max(3, Math.min(6, (boxW - 2 * (CAP - 1)) / CAP));
+      // one font size for all station names: the largest that fits every column
+      let fs = 10.5;
+      ctx.font = `500 ${fs}px Inter, sans-serif`;
+      while (fs > 7 && st.some(x => ctx.measureText(x.name).width > colW - 6)) { fs -= 0.5; ctx.font = `500 ${fs}px Inter, sans-serif`; }
       st.forEach((s, i) => {
-        const cx = pad + colW * i + colW / 2, bw = Math.min(34, colW * .42);
+        const cx = pad + colW * i + colW / 2, bw = Math.min(40, colW * .55);
         const over = s.eff > TAKT;
-        const g = ctx.createLinearGradient(0, yOf(s.eff), 0, barBot);
+        const top = yOf(s.eff);
+        const g = ctx.createLinearGradient(0, top, 0, barBot);
         g.addColorStop(0, over ? C.red : C.blurple); g.addColorStop(1, over ? '#ff9b9e' : C.cyan);
-        ctx.fillStyle = g; rrect(ctx, cx - bw / 2, yOf(s.eff), bw, barBot - yOf(s.eff), 4); ctx.fill();
-        ctx.fillStyle = over ? C.red : C.navy; ctx.textAlign = 'center'; ctx.font = '600 11px Inter, sans-serif';
-        ctx.fillText(s.eff.toFixed(s.eff % 1 ? 1 : 0) + 's', cx, yOf(s.eff) - 5);
+        ctx.fillStyle = g; rrect(ctx, cx - bw / 2, top, bw, barBot - top, 4); ctx.fill();
+        // value label inside the top of the bar
+        const fsV = Math.min(11, bw / 3.2);
+        ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.font = `700 ${fsV}px Inter, sans-serif`;
+        const lbl = s.eff.toFixed(s.eff % 1 ? 1 : 0) + (ctx.measureText(s.eff.toFixed(s.eff % 1 ? 1 : 0) + 's').width < bw - 4 ? 's' : '');
+        ctx.fillText(lbl, cx, top + fsV + 4);
 
         // flow row
-        const fy = 140, boxW = Math.min(56, colW * .7), boxH = 46;
         const bx = cx - boxW / 2;
-        // queue squares to the left, above the box
         for (let k = 0; k < s.q; k++) {
           ctx.fillStyle = k >= CAP - 1 ? C.red : C.slate2;
-          ctx.fillRect(bx + k * 8, fy - 12, 6, 6);
+          ctx.fillRect(bx + k * (sq + 2), fy - sq - 5, sq, sq);
         }
         s.srv.forEach((v, j) => {
           const sh = (boxH - (s.n - 1) * 4) / s.n, sy = fy + j * (sh + 4);
@@ -135,24 +152,26 @@
             ctx.beginPath(); ctx.arc(bx + boxW / 2, sy + sh / 2, Math.min(6, sh / 3), 0, 7); ctx.fill();
           }
         });
-        if (s.n > 1) { ctx.fillStyle = C.green; ctx.font = '700 10px Inter, sans-serif'; ctx.fillText('×' + s.n, bx + boxW - 2, fy - 4); }
-        ctx.fillStyle = C.slate; ctx.font = '500 10.5px Inter, sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(s.name, cx, fy + boxH + 16);
         if (i < n - 1) {
           ctx.strokeStyle = C.slate2; ctx.lineWidth = 1;
           ctx.beginPath(); ctx.moveTo(bx + boxW + 3, fy + boxH / 2); ctx.lineTo(bx + colW - 3, fy + boxH / 2); ctx.stroke();
         }
+        // station name, shrunk to fit its column; parallel stations get a second line
+        ctx.font = `500 ${fs}px Inter, sans-serif`;
+        ctx.fillStyle = C.slate; ctx.textAlign = 'center';
+        ctx.fillText(s.name, cx, fy + boxH + 16);
+        if (s.n > 1) {
+          ctx.fillStyle = C.green; ctx.font = `700 ${Math.min(10, fs)}px Inter, sans-serif`;
+          ctx.fillText(`×${s.n} parallel`, cx, fy + boxH + 30);
+        }
       });
-      ctx.textAlign = 'left'; ctx.fillStyle = C.slate2; ctx.font = '500 11px Inter, sans-serif';
-      ctx.fillText('Effective cycle time per station', pad, 14);
-      ctx.textAlign = 'right'; ctx.fillText(`finished: ${done}`, w - pad, 14);
     }
     reset();
     document.querySelectorAll('#line-seg button').forEach(b => b.addEventListener('click', () => {
       document.querySelectorAll('#line-seg button').forEach(x => x.classList.toggle('active', x === b));
       mode = b.dataset.mode; reset();
     }));
-    addEventListener('resize', () => { view = fit(cvs, 230); });
+    addEventListener('resize', () => { view = fit(cvs, 260); });
     whenVisible(cvs, dt => { step(dt); draw(); });
   })();
 

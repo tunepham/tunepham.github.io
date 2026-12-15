@@ -162,6 +162,7 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
 .logos .logo-mark { height: 28px; width: auto; }
 .logos .logo-word.infineon { height: 34px; }
 .logos .logo-word.purdue { height: 30px; }
+.logos .logo-word.boeing { height: 26px; }
 
 /* ---------- Section heads ---------- */
 .section-head { max-width: 720px; margin-bottom: 56px; }
@@ -264,15 +265,6 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
 .vp-badge.busy::before { background: var(--blurple); animation: pulse 1.2s infinite; }
 .vp-reset { position: absolute; right: 14px; top: 14px; border: 0; font-size: 12px; font-weight: 600; color: var(--navy); background: rgba(255,255,255,.85); padding: 5px 10px; border-radius: 999px; box-shadow: var(--shadow-sm); cursor: pointer; }
 .vp-reset:hover { background: #fff; }
-.hw-card {
-  position: absolute; right: 14px; top: 52px; width: 132px; margin: 0; background: #fff; border-radius: 12px;
-  box-shadow: var(--shadow-md); overflow: hidden; transform-origin: 100% 0; transition: transform .25s ease; cursor: zoom-in;
-}
-.hw-card:hover { transform: scale(1.8); }
-.hw-card img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
-.hw-card figcaption { padding: 6px 10px 8px; border-top: 1px solid var(--border); line-height: 1.25; }
-.hw-card figcaption span { display: block; font-size: 10px; font-weight: 600; color: var(--slate-2); text-transform: uppercase; letter-spacing: .05em; }
-.hw-card figcaption b { font-size: 12.5px; }
 .vp-fallback[hidden] { display: none; }
 .vp-fallback { position: absolute; inset: 0; display: grid; place-items: center; color: var(--slate); font-size: 14px; padding: 24px; text-align: center; }
 
@@ -288,7 +280,7 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
 
 /* ---------- Experience ---------- */
 .experience { padding: 100px 0 120px; }
-.xp-row { display: grid; grid-template-columns: 1fr 1.1fr; gap: 64px; align-items: center; padding: 56px 0; border-top: 1px solid var(--border); }
+.xp-row { display: grid; grid-template-columns: 1fr 1.1fr; gap: 64px; align-items: start; padding: 56px 0; border-top: 1px solid var(--border); }
 .xp-row.reverse .xp-copy { order: 2; }
 .xp-meta { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
 .xp-co { font-weight: 700; color: var(--blurple); font-size: 15px; }
@@ -298,12 +290,30 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
 .xp-list li { position: relative; padding-left: 22px; font-size: 16px; }
 .xp-list li::before { content: ""; position: absolute; left: 2px; top: 10px; width: 8px; height: 8px; border-radius: 2px; background: linear-gradient(135deg, var(--blurple), var(--cyan)); }
 
+.xp-summary { font-size: 17px; color: var(--slate); }
+.xp-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.xp-chips span { font-size: 13px; font-weight: 600; color: var(--blurple-d); background: #efeeff; padding: 4px 11px; border-radius: 999px; }
+.xp-more { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .4s cubic-bezier(.215,.61,.355,1), opacity .3s ease; }
+.xp-more.open { grid-template-rows: 1fr; opacity: 1; }
+.xp-more-inner { overflow: hidden; min-height: 0; }
+.xp-more-inner .xp-list { padding-top: 20px; }
+.xp-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 16px; padding-bottom: 2px; }
+.xp-tags span { font-size: 12.5px; color: var(--navy); background: var(--bg-alt); padding: 3px 10px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border); }
+.xp-tags .xp-tags-label { background: none; box-shadow: none; padding-left: 0; font-weight: 600; color: var(--slate-2); text-transform: uppercase; letter-spacing: .05em; font-size: 11px; }
+.xp-toggle {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 18px; padding: 0; border: 0; background: none;
+  color: var(--blurple); font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.xp-toggle:hover { color: var(--navy); }
+.xp-chev { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .3s ease; }
+.xp-toggle[aria-expanded="true"] .xp-chev { transform: rotate(180deg); }
+.xp-toggle + .link-arrow { margin-left: 22px; }
 .xp-card { background: #fff; border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); padding: 20px; min-width: 0; }
-.card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
 .card-title { font-weight: 600; color: var(--navy); font-size: 15px; }
 .card-foot { font-size: 12.5px; color: var(--slate-2); margin-top: 12px; }
 .seg { display: inline-flex; background: var(--bg-alt); border-radius: 999px; padding: 3px; box-shadow: inset 0 0 0 1px var(--border); }
-.seg button { border: 0; background: transparent; font-size: 13px; font-weight: 600; color: var(--slate); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.seg button { white-space: nowrap; border: 0; background: transparent; font-size: 13px; font-weight: 600; color: var(--slate); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
 .seg button.active { background: #fff; color: var(--navy); box-shadow: var(--shadow-sm); }
 #line-sim, #fan { width: 100%; display: block; border-radius: 10px; background: var(--bg-alt); }
 .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
@@ -395,8 +405,6 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
   .hero { padding: 120px 0 100px; }
   .hero-visual { display: none; }
   .viewport { height: 360px; }
-  .hw-card { width: 96px; }
-  .hw-card figcaption span { display: none; }
   .crack-widget { grid-template-columns: 1fr; }
   .compare { grid-template-columns: 1fr; }
   .logos ul { gap: 24px; }
@@ -407,3 +415,4 @@ a:hover .hover-arrow .ha-tip, button:hover .hover-arrow .ha-tip { transform: tra
   *, *::before, *::after { animation: none !important; transition: none !important; }
   html { scroll-behavior: auto; }
 }
+.demo-note a { color: #9fb0ff; }

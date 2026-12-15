@@ -1,12 +1,11 @@
 /* =========================================================
    VoxJEPA interactive demo
-   A 6-DoF arm (pan, shoulder lift, elbow, wrist flex, wrist roll,
-   gripper) with analytic IK, an illustrative language → grounding →
+   The LeRobot SO-101 (official URDF + meshes) with numerical IK, and an illustrative language → grounding →
    latent-planning (CEM) → execution pipeline.
    ========================================================= */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { buildSO101 } from './so101-model.js';
 
 const $ = id => document.getElementById(id);
 const vp = $('arm-viewport');
@@ -27,15 +26,13 @@ const gauss = () => { let u = 0, v = 0; while (!u) u = Math.random(); while (!v)
 const DEG = 180 / Math.PI;
 const CM = 10; // 1 world unit = 10 cm
 
-// ---------------- Arm geometry ----------------
-const H0 = 0.75;   // shoulder height
-const L1 = 1.6;    // upper arm
-const L2 = 1.5;    // forearm
-const L3 = 0.8;    // wrist → fingertips
-const GRASP_OFF = 0.06; // fingertips sit this far above the object's bottom when grasping
-const HOME = { r: 1.45, phi: -0.55, y: 1.45 };
+// ---------------- Arm & scene constants ----------------
+const SCALE = 10;          // URDF meters → scene units (1 unit = 10 cm)
+const BASE_YAW = -0.6;     // the robot faces the middle of the workspace
+const TIP_ABOVE = 0.12;    // fingertip frame height above an object's bottom when grasping
+const HOME = { r: 1.55, phi: BASE_YAW, y: 0.8 };
 
-function main() {
+async function main() {
   let renderer;
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -100,142 +97,142 @@ function main() {
     var tableMesh = table;
   }
 
-  // ---------------- Materials (SO-101 look: white printed plastic, black servos, red/black wires) ----------------
+  // ---------------- Materials ----------------
   const mat = (color, roughness = 0.45, metalness = 0.1) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
-  const M = {
-    shell: mat(0xf3f3f1, 0.55, 0.0),
-    servo: mat(0x1c1c20, 0.38, 0.15),
-    servoLabel: mat(0x2c2c33, 0.5, 0.1),
-    wireR: mat(0xd03b3b, 0.45, 0.0),
-    wireB: mat(0x202024, 0.45, 0.0),
-    horn: mat(0xc9ccd2, 0.3, 0.6),
-  };
   const shadowed = m => { m.castShadow = true; m.receiveShadow = true; return m; };
-  const rbox = (w, h, d, m, r = 0.04) => shadowed(new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2 - 1e-3, h / 2 - 1e-3, d / 2 - 1e-3)), m));
-  // An STS3215-style servo: black body with a silver horn on its output axis (local Z).
-  function servo(w, h, d) {
-    const g = new THREE.Group();
-    g.add(rbox(w, h, d, M.servo, 0.03));
-    const horn = new THREE.Mesh(new THREE.CylinderGeometry(Math.min(w, h) * 0.28, Math.min(w, h) * 0.28, 0.02, 24), M.horn);
-    horn.rotation.x = Math.PI / 2; horn.position.z = d / 2 + 0.01;
-    g.add(horn);
-    return g;
-  }
-  // A thin cable running along a link (local +X), sagging a little.
-  function wire(len, y, z, m) {
-    const pts = [0.08, 0.35, 0.65, 0.92].map((t, i) => new THREE.Vector3(len * t, y + (i === 1 || i === 2 ? 0.03 : 0), z));
-    return shadowed(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.014, 6, false), m));
-  }
-  // A white link from 0 to len along +X, with cables on its side.
-  function link(len, h, d) {
-    const g = new THREE.Group();
-    const body = rbox(len, h, d, M.shell, 0.06);
-    body.position.x = len / 2;
-    g.add(body);
-    g.add(wire(len, h / 2 + 0.01, d / 2 - 0.05, M.wireR), wire(len, h / 2 + 0.01, d / 2 - 0.1, M.wireB));
-    return g;
-  }
 
-  // ---------------- Arm hierarchy ----------------
+  // ---------------- The SO-101 arm (official URDF + meshes) ----------------
+  let so;
+  try {
+    so = await buildSO101({ scale: SCALE });
+  } catch (e) {
+    $('vp-fallback').textContent = 'Could not load the SO-101 model.';
+    $('vp-fallback').hidden = false;
+    return;
+  }
   const arm = new THREE.Group();
+  arm.rotation.y = BASE_YAW;      // face the middle of the workspace
+  so.root.position.y = 0.02;      // base plate sits on the table
+  arm.add(so.root);
   scene.add(arm);
-  {
-    // clamp foot + base plate
-    const plate = rbox(1.2, 0.1, 1.05, M.shell, 0.04); plate.position.set(-0.05, 0.05, 0); arm.add(plate);
-    const foot = rbox(0.5, 0.12, 0.9, M.shell, 0.04); foot.position.set(-0.5, 0.16, 0); arm.add(foot);
-  }
-  const panG = new THREE.Group(); arm.add(panG);
-  {
-    // pan servo sitting upright in a white cradle
-    const cradle = rbox(0.62, H0 - 0.28, 0.6, M.shell, 0.05);
-    cradle.position.y = 0.1 + (H0 - 0.28) / 2;
-    panG.add(cradle);
-    const ps = servo(0.48, 0.3, 0.26);
-    ps.position.set(0.02, 0.32, 0.22);
-    panG.add(ps);
-    // shoulder bracket cheeks
-    [-1, 1].forEach(s => { const cheek = rbox(0.42, 0.32, 0.06, M.shell, 0.03); cheek.position.set(0, H0 - 0.1, s * 0.3); panG.add(cheek); });
-  }
-
-  const shoulderG = new THREE.Group(); shoulderG.position.y = H0; panG.add(shoulderG);
-  shoulderG.add(servo(0.44, 0.3, 0.46));
-  shoulderG.add(link(L1, 0.24, 0.3));
-
-  const elbowG = new THREE.Group(); elbowG.position.x = L1; shoulderG.add(elbowG);
-  elbowG.add(servo(0.4, 0.28, 0.42));
-  elbowG.add(link(L2, 0.21, 0.26));
-
-  const wristG = new THREE.Group(); wristG.position.x = L2; elbowG.add(wristG);
-  wristG.add(servo(0.34, 0.26, 0.38));
-  const rollG = new THREE.Group(); wristG.add(rollG);
-  {
-    // wrist-roll servo, then the gripper body with its own servo on the side
-    const rs = servo(0.24, 0.26, 0.3); rs.rotation.y = Math.PI / 2; rs.position.x = 0.15; rollG.add(rs);
-    const palm = rbox(0.14, 0.22, 0.62, M.shell, 0.04); palm.position.x = 0.33; rollG.add(palm);
-    const gs = servo(0.2, 0.14, 0.26); gs.position.set(0.3, 0.17, 0.05); rollG.add(gs);
-  }
-  const fingers = [-1, 1].map(s => {
-    const f = new THREE.Group();
-    const body = rbox(0.44, 0.16, 0.07, M.shell, 0.025);
-    body.position.x = 0.58;
-    const tipJaw = rbox(0.16, 0.12, 0.05, M.shell, 0.02);
-    tipJaw.position.set(0.72, 0, -s * 0.012);
-    f.add(body, tipJaw);
-    f.userData.side = s;
-    rollG.add(f);
-    return f;
-  });
-  const tip = new THREE.Object3D(); tip.position.x = L3; rollG.add(tip);
-
+  const tip = so.tip;             // gripper_frame_link: on the fixed jaw's inner face, +Z points out of the jaws
+  const gripperLink = so.links.gripper_link;
 
   // ---------------- Joint state & kinematics ----------------
-  const q = { pan: 0, lift: 0, elbow: 0, wflex: 0, roll: 0, grip: 1 };
-  let gripMin = 0; // when holding, fingers can't close past the object
-  function fingerZ(g) { return Math.max(gripMin, 0.05 + g * 0.26); }
-  function applyQ() {
-    panG.rotation.y = q.pan;
-    shoulderG.rotation.z = q.lift;
-    elbowG.rotation.z = q.elbow;
-    wristG.rotation.z = q.wflex;
-    rollG.rotation.x = q.roll;
-    const z = fingerZ(q.grip);
-    fingers.forEach(f => { f.position.z = f.userData.side * z; });
+  const JN = { pan: 'shoulder_pan', lift: 'shoulder_lift', elbow: 'elbow_flex', wflex: 'wrist_flex', roll: 'wrist_roll', grip: 'gripper' };
+  const lim = k => so.joints[JN[k]];
+  const q = { pan: 0, lift: -1.0, elbow: 1.1, wflex: 1.2, roll: 0, grip: 0.2 };
+  function applyQ() { for (const k in JN) so.setJoint(JN[k], clamp(q[k], lim(k).lower, lim(k).upper)); }
+  applyQ();
+
+  // Jaw opening direction (fixed jaw → moving jaw) in the tip frame: world +Y at the all-zero pose.
+  const jawLocal = (() => {
+    const save = { ...q };
+    Object.keys(q).forEach(k => { q[k] = 0; });
+    const yaw = arm.rotation.y; arm.rotation.y = 0;
+    applyQ(); arm.updateMatrixWorld(true);
+    const v = new THREE.Vector3(0, 1, 0).applyQuaternion(tip.getWorldQuaternion(new THREE.Quaternion()).invert());
+    arm.rotation.y = yaw; Object.assign(q, save); applyQ();
+    return v;
+  })();
+  // Measured jaw gap (world units) vs. gripper joint angle, from the model's meshes.
+  const GAP = [[-0.17, 0.02], [0, 0.153], [0.3, 0.264], [0.6, 0.348], [1.0, 0.51]];
+  const GRIP_OPEN = 1.0;
+  function gripForGap(w) {
+    for (let i = 1; i < GAP.length; i++) {
+      if (w <= GAP[i][1]) { const [a0, g0] = GAP[i - 1], [a1, g1] = GAP[i]; return a0 + (a1 - a0) * (w - g0) / (g1 - g0); }
+    }
+    return GRIP_OPEN;
   }
-  // Inverse kinematics for a fingertip position in cylindrical coords, gripper pointing straight down.
-  function ik(r, phi, y) {
-    let dr = Math.max(0.35, r), dy = y + L3 - H0;
-    let d = Math.hypot(dr, dy);
-    const max = L1 + L2 - 1e-3, min = Math.abs(L1 - L2) + 0.2;
-    if (d > max) { dr *= max / d; dy *= max / d; d = max; }
-    if (d < min) { dr *= min / d; dy *= min / d; d = min; }
-    const c2 = clamp((d * d - L1 * L1 - L2 * L2) / (2 * L1 * L2), -1, 1);
-    const t2 = Math.acos(c2);
-    const a1 = Math.atan2(dy, dr) + Math.atan2(L2 * Math.sin(t2), L1 + L2 * Math.cos(t2));
-    const a2 = a1 - t2;
-    // unwrap pan so it stays continuous with the current value
-    let pan = phi;
-    pan += Math.round((q.pan - pan) / (2 * Math.PI)) * 2 * Math.PI;
-    return { pan, lift: a1, elbow: -t2, wflex: -Math.PI / 2 - a2 };
+
+  // Damped least-squares IK on the real chain: fingertip position, with the gripper pointing down as a softer goal
+  // (the SO-101's wrist can't keep it vertical when the arm is high, so it tilts there).
+  const IKJ = ['pan', 'lift', 'elbow', 'wflex'];
+  const DOWN = new THREE.Vector3(0, -1, 0), _tp = new THREE.Vector3(), _ap = new THREE.Vector3();
+  const W_ORI = 0.15;
+  function fk(v) {
+    IKJ.forEach((k, i) => so.setJoint(JN[k], v[i]));
+    arm.updateMatrixWorld(true);
+    tip.getWorldPosition(_tp);
+    _ap.set(0, 0, 1).transformDirection(tip.matrixWorld);
+    return [_tp.x, _tp.y, _tp.z, W_ORI * (_ap.x - DOWN.x), W_ORI * (_ap.y - DOWN.y), W_ORI * (_ap.z - DOWN.z)];
+  }
+  function solveIK(target, iters = 8) {
+    so.setJoint(JN.roll, q.roll);
+    let v = IKJ.map(k => q[k]);
+    const lo = IKJ.map(k => lim(k).lower), hi = IKJ.map(k => lim(k).upper);
+    for (let it = 0; it < iters; it++) {
+      const f = fk(v);
+      const r = [f[0] - target.x, f[1] - target.y, f[2] - target.z, f[3], f[4], f[5]];
+      if (Math.hypot(...r) < 1e-4) break;
+      const J = IKJ.map((_, k) => { const v2 = v.slice(); v2[k] += 1e-4; return fk(v2).map((x, i) => (x - f[i]) / 1e-4); });
+      const A = J.map((a, i) => J.map((c, j) => a.reduce((s, x, n) => s + x * c[n], 0) + (i === j ? 2e-3 : 0)));
+      const b = J.map(a => -a.reduce((s, x, n) => s + x * r[n], 0));
+      for (let i = 0; i < 4; i++) {           // Gaussian elimination, 4×4
+        let p = i; for (let j = i + 1; j < 4; j++) if (Math.abs(A[j][i]) > Math.abs(A[p][i])) p = j;
+        [A[i], A[p]] = [A[p], A[i]]; [b[i], b[p]] = [b[p], b[i]];
+        for (let j = i + 1; j < 4; j++) { const m = A[j][i] / A[i][i]; for (let c = i; c < 4; c++) A[j][c] -= m * A[i][c]; b[j] -= m * b[i]; }
+      }
+      const dx = [0, 0, 0, 0];
+      for (let i = 3; i >= 0; i--) { let s = b[i]; for (let c = i + 1; c < 4; c++) s -= A[i][c] * dx[c]; dx[i] = s / A[i][i]; }
+      v = v.map((x, i) => clamp(x + clamp(dx[i], -0.3, 0.3), lo[i], hi[i]));
+    }
+    applyQ();
+    return Object.fromEntries(IKJ.map((k, i) => [k, v[i]]));
   }
   const toCyl = v => ({ r: Math.hypot(v.x, v.z), phi: Math.atan2(-v.z, v.x), y: v.y });
   const fromCyl = c => new THREE.Vector3(c.r * Math.cos(c.phi), c.y, -c.r * Math.sin(c.phi));
   function tipWorld() { arm.updateMatrixWorld(true); return tip.getWorldPosition(new THREE.Vector3()); }
-  function setTip(c, roll) {
-    Object.assign(q, ik(c.r, c.phi, c.y));
+  function jawDirWorld() { arm.updateMatrixWorld(true); return jawLocal.clone().applyQuaternion(tip.getWorldQuaternion(new THREE.Quaternion())); }
+  function setTip(c, roll, iters = 6) {
     if (roll !== undefined) q.roll = roll;
+    Object.assign(q, solveIK(fromCyl(c), iters));
     applyQ();
   }
-  // Wrist roll that lines the fingers up with an object's faces.
-  const rollFor = (phi, yaw) => -wrapHalfPi(yaw - phi);
 
-  setTip(HOME, 0);
+  // Where the fingertip and wrist roll must be so the object sits between the jaws, faces aligned for cubes.
+  function planGrasp(obj) {
+    const save = { ...q };
+    const c = obj.mesh.position, y = obj.bottom + TIP_ABOVE;
+    let tipT = new THREE.Vector3(c.x, y, c.z);
+    for (let it = 0; it < 4; it++) {
+      Object.assign(q, solveIK(tipT, 40)); applyQ();
+      if (obj.shape !== 'ball') {
+        const yawOf = d => Math.atan2(d.x, d.z);
+        const y0 = yawOf(jawDirWorld());
+        q.roll += 0.05; applyQ(); const slope = wrapPi(yawOf(jawDirWorld()) - y0) / 0.05; q.roll -= 0.05;
+        const target = obj.shape === 'cube' ? obj.mesh.rotation.y : y0;
+        q.roll = clamp(q.roll + wrapHalfPi(target - y0) / (slope || 1), lim('roll').lower, lim('roll').upper);
+        applyQ();
+        Object.assign(q, solveIK(tipT, 40)); applyQ();
+      }
+      const d = jawDirWorld(); d.y = 0; d.normalize();
+      tipT = new THREE.Vector3(c.x, y, c.z).addScaledVector(d, -(obj.half + 0.01));
+    }
+    const res = { tip: tipT, roll: q.roll };
+    Object.assign(q, save); applyQ();
+    return res;
+  }
+  // Fingertip target that puts a held object's center at `center`.
+  function planPlace(obj, center) {
+    const save = { ...q };
+    const tipT = tipWorld().add(center.clone().sub(obj.mesh.getWorldPosition(new THREE.Vector3())));
+    for (let it = 0; it < 4; it++) {
+      Object.assign(q, solveIK(tipT, 40)); applyQ();
+      tipT.add(center.clone().sub(obj.mesh.getWorldPosition(new THREE.Vector3())));
+    }
+    Object.assign(q, save); applyQ();
+    return tipT;
+  }
+
+  setTip(HOME, 0, 60);
 
   // ---------------- Scene objects ----------------
   const OBJ_DEFS = [
-    { id: 'red', color: 'red', shape: 'cube', hex: 0xef4444, r: 2.1, phi: -0.17, yaw: 0.3 },
-    { id: 'blue', color: 'blue', shape: 'cube', hex: 0x3b82f6, r: 1.8, phi: -0.72, yaw: -0.4 },
-    { id: 'purple', color: 'purple', shape: 'ball', hex: 0x8b5cf6, r: 2.3, phi: -1.1, yaw: 0 },
-    { id: 'yellow', color: 'yellow', shape: 'cylinder', hex: 0xf5b301, r: 1.95, phi: -1.55, yaw: 0 },
+    { id: 'red', color: 'red', shape: 'cube', hex: 0xef4444, r: 2.15, phi: -0.1, yaw: 0.3 },
+    { id: 'blue', color: 'blue', shape: 'cube', hex: 0x3b82f6, r: 1.75, phi: -0.62, yaw: -0.4 },
+    { id: 'purple', color: 'purple', shape: 'ball', hex: 0x8b5cf6, r: 2.3, phi: -1.05, yaw: 0 },
+    { id: 'yellow', color: 'yellow', shape: 'cylinder', hex: 0xf5b301, r: 1.9, phi: -1.5, yaw: 0 },
     { id: 'green', color: 'green', shape: 'cube', hex: 0x10b981, r: 2.2, phi: 0.38, yaw: 0.7 },
   ];
   const SIZE = { cube: { h: 0.34, half: 0.17 }, ball: { h: 0.34, half: 0.17 }, cylinder: { h: 0.42, half: 0.14 } };
@@ -271,10 +268,10 @@ function main() {
       const rim = shadowed(new THREE.Mesh(new THREE.BoxGeometry(w, 0.08, dpt), rimMat));
       rim.position.set(x, 0.04, z); tray.add(rim);
     });
-    const tp = fromCyl({ r: 2.15, phi: 1.2, y: 0 });
-    tray.position.set(tp.x, 0, tp.z); tray.rotation.y = 1.2;
+    const tp = fromCyl({ r: 2.15, phi: 0.98, y: 0 });
+    tray.position.set(tp.x, 0, tp.z); tray.rotation.y = 0.98;
     scene.add(tray);
-    zones.tray = { id: 'tray', label: 'tray', mesh: tray, surface: 0.05, center: tp, yaw: 1.2 };
+    zones.tray = { id: 'tray', label: 'tray', mesh: tray, surface: 0.05, center: tp, yaw: 0.98 };
 
     const binMat = mat(0x0a2540, 0.6, 0.1);
     const bin = new THREE.Group();
@@ -285,10 +282,10 @@ function main() {
       const wall = shadowed(new THREE.Mesh(new THREE.BoxGeometry(w, wallH, dpt), binMat));
       wall.position.set(x, wallH / 2, z); bin.add(wall);
     });
-    const bp = fromCyl({ r: 2.1, phi: -2.35, y: 0 });
-    bin.position.set(bp.x, 0, bp.z); bin.rotation.y = -2.35;
+    const bp = fromCyl({ r: 2.1, phi: -2.18, y: 0 });
+    bin.position.set(bp.x, 0, bp.z); bin.rotation.y = -2.18;
     scene.add(bin);
-    zones.bin = { id: 'bin', label: 'bin', mesh: bin, surface: 0.04, center: bp, yaw: -2.35 };
+    zones.bin = { id: 'bin', label: 'bin', mesh: bin, surface: 0.04, center: bp, yaw: -2.18 };
   }
 
   // ---------------- Overlay: detection boxes ----------------
@@ -547,28 +544,30 @@ function main() {
 
     // Compute grasp & place poses
     const objPos = obj.mesh.position.clone();
-    const graspC = toCyl(new THREE.Vector3(objPos.x, obj.bottom + GRASP_OFF, objPos.z));
-    const preGrasp = { ...graspC, y: graspC.y + 0.75 };
+    const grasp = planGrasp(obj);
+    const graspC = toCyl(grasp.tip);
+    const preGrasp = { ...graspC, y: graspC.y + 0.5 };
+    const gripOffset = grasp.tip.clone().sub(objPos).setY(0); // fingertip relative to the object's center
     let placeXZ, surface;
     if (p.dest?.zone) { placeXZ = zoneSlot(p.dest.zone); surface = p.dest.zone.surface; }
     else if (p.dest?.obj) { placeXZ = p.dest.obj.mesh.position.clone(); surface = p.dest.obj.bottom + p.dest.obj.h; }
     else { placeXZ = objPos.clone(); surface = obj.bottom; }
-    const placeC = toCyl(new THREE.Vector3(placeXZ.x, surface + GRASP_OFF + 0.005, placeXZ.z));
-    const prePlace = { ...placeC, y: Math.max(placeC.y + 0.75, 0.95) };
     const goalPos = new THREE.Vector3(placeXZ.x, surface + obj.h / 2, placeXZ.z);
+    // estimated fingertip pose for placing; refined once the object is in hand
+    let placeC = toCyl(new THREE.Vector3(placeXZ.x, surface + TIP_ABOVE + 0.005, placeXZ.z).add(gripOffset));
+    const prePlace = { ...placeC, y: Math.max(placeC.y + 0.5, 0.75) };
 
     // Bring the wrist to a gripper-down pose (manual mode may have left it elsewhere)
-    const start = curCyl();
-    const down = ik(start.r, start.phi, start.y);
-    if (Math.abs(down.wflex - q.wflex) + Math.abs(down.lift - q.lift) > 0.02) await moveJoints({ ...down, grip: 1 }, 500);
+    const down = solveIK(tipWorld(), 40);
+    if (Math.abs(down.wflex - q.wflex) + Math.abs(down.lift - q.lift) > 0.02) await moveJoints(down, 500);
 
     // 3 — Latent planning: CEM over trajectory perturbations, scored by "latent distance"
     setBadge('Planning', true);
     setStep('plan', 'active');
     showGhost(obj, goalPos);
     log(`plan    ▸ vjepa2.encode(frame) → z ∈ R^1024   goal ← condition(z, text)`, 'dim');
-    const legs = [[curCyl(), preGrasp, 0.35]];
-    if (p.dest) legs.push([preGrasp, prePlace, 0.45]);
+    const legs = [[curCyl(), preGrasp, 0.3]];
+    if (p.dest) legs.push([preGrasp, prePlace, 0.35]);
     const ITERS = 5, N = 30, ELITE = 6;
     let mu = legs.map(() => ({ dr: rnd(-.6, .6), dy: rnd(-.1, .7), dphi: rnd(-.45, .45) }));
     let sig = legs.map(() => ({ dr: .55, dy: .45, dphi: .4 }));
@@ -619,41 +618,41 @@ function main() {
     setBadge('Executing', true);
     setStep('exec', 'active');
     boxes.forEach(b => { b.el.style.opacity = 0; });
-    const roll0 = q.roll, rollG1 = rollFor(graspC.phi, obj.mesh.rotation.y);
-    await setGrip(1, 200);
-    await followPath(arcPath(legs[0][0], preGrasp, 0.35), pathDur(legs[0][0], preGrasp), roll0, rollG1);
+    await setGrip(GRIP_OPEN, 250);
+    await followPath(arcPath(legs[0][0], preGrasp, 0.3), pathDur(legs[0][0], preGrasp), q.roll, grasp.roll);
     await followPath(arcPath(preGrasp, graspC, 0), 650);
-    const closed = (obj.half + 0.03 - 0.05) / 0.26;
-    await setGrip(closed, 360);
-    gripMin = obj.half + 0.03;
-    rollG.attach(obj.mesh);
-    log(`exec    ▸ grasp ${obj.color} ${obj.shape}  (gripper ${(closed * 100).toFixed(0)}%)`);
+    const closed = gripForGap(obj.half * 2 - 0.01);
+    await setGrip(closed, 380);
+    gripperLink.attach(obj.mesh);
+    log(`exec    ▸ grasp ${obj.color} ${obj.shape}  (gripper ${(closed * 57.3).toFixed(0)}°)`);
     await followPath(arcPath(graspC, preGrasp, 0), 550);
 
     if (p.dest) {
-      await followPath(arcPath(preGrasp, prePlace, 0.45), pathDur(preGrasp, prePlace));
-      await followPath(arcPath(prePlace, placeC, 0), 700);
+      await followPath(arcPath(preGrasp, prePlace, 0.35), pathDur(preGrasp, prePlace));
+      placeC = toCyl(planPlace(obj, goalPos));
+      await followPath(arcPath(curCyl(), placeC, 0), 750);
     } else {
       // no destination: lift, show it off with a wrist twist, put it back
-      const high = { ...preGrasp, y: preGrasp.y + 0.4 };
+      const high = { ...preGrasp, y: preGrasp.y + 0.25 };
       await followPath(arcPath(preGrasp, high, 0), 500);
       const r0 = q.roll;
       await tween(900, e => { q.roll = r0 + Math.sin(e * Math.PI * 2) * 0.8; applyQ(); });
-      await followPath(arcPath(high, placeC, 0), 1000);
+      placeC = toCyl(planPlace(obj, goalPos));
+      await followPath(arcPath(curCyl(), placeC, 0), 1000);
     }
     // release
-    gripMin = 0;
     scene.attach(obj.mesh);
+    obj.mesh.scale.set(1, 1, 1);
     const zAxis = new THREE.Vector3(0, 0, 1).applyQuaternion(obj.mesh.quaternion);
     obj.mesh.rotation.set(0, Math.atan2(zAxis.x, zAxis.z), 0);
     obj.mesh.position.set(placeXZ.x, surface + obj.h / 2, placeXZ.z);
     obj.bottom = surface;
     obj.on = p.dest?.zone ? p.dest.zone.id : p.dest?.obj ? p.dest.obj.id : 'table';
     removeGhost();
-    await setGrip(1, 280);
+    await setGrip(GRIP_OPEN, 280);
     log(`exec    ▸ release on ${destLabel === 'hold' ? 'table' : destLabel}`);
     const after = curCyl();
-    await followPath(arcPath(after, { ...after, y: after.y + 0.6 }, 0), 450);
+    await followPath(arcPath(after, { ...after, y: after.y + 0.45 }, 0), 450);
     const up = curCyl();
     await followPath(arcPath(up, HOME, 0.15), pathDur(up, HOME), q.roll, 0);
     clearTraj(); clearBoxes();
@@ -665,11 +664,11 @@ function main() {
 
   async function resetScene() {
     clearBoxes(); clearTraj(); removeGhost();
-    gripMin = 0;
     resetObjects();
-    const h = ik(HOME.r, HOME.phi, HOME.y);
-    await moveJoints({ ...h, roll: 0, grip: 1 }, 700);
-    q.pan = wrapPi(q.pan); applyQ();
+    const r0 = q.roll; q.roll = 0;
+    const h = solveIK(fromCyl(HOME), 60);
+    q.roll = r0;
+    await moveJoints({ ...h, roll: 0, grip: 0.2 }, 700);
     setBadge('Idle');
     log('scene reset', 'dim');
   }
@@ -718,13 +717,9 @@ function main() {
 
   // Manual sliders (forward kinematics)
   const SLIDERS = [
-    { k: 'pan', label: 'Shoulder pan', min: -180, max: 180 },
-    { k: 'lift', label: 'Shoulder lift', min: -10, max: 170 },
-    { k: 'elbow', label: 'Elbow flex', min: -170, max: 0 },
-    { k: 'wflex', label: 'Wrist flex', min: -180, max: 90 },
-    { k: 'roll', label: 'Wrist roll', min: -180, max: 180 },
-    { k: 'grip', label: 'Gripper', min: 0, max: 100, pct: true },
-  ];
+    { k: 'pan', label: 'shoulder_pan' }, { k: 'lift', label: 'shoulder_lift' }, { k: 'elbow', label: 'elbow_flex' },
+    { k: 'wflex', label: 'wrist_flex' }, { k: 'roll', label: 'wrist_roll' }, { k: 'grip', label: 'gripper' },
+  ].map(s => ({ ...s, min: +(lim(s.k).lower * DEG).toFixed(1), max: +(lim(s.k).upper * DEG).toFixed(1) }));
   const sliderBox = $('sliders');
   const sliderEls = SLIDERS.map(s => {
     const row = document.createElement('label');
@@ -734,7 +729,7 @@ function main() {
     const inp = row.querySelector('input'), out = row.querySelectorAll('span')[1];
     inp.addEventListener('input', () => {
       if (busy) return;
-      q[s.k] = s.pct ? inp.value / 100 : inp.value / DEG;
+      q[s.k] = inp.value / DEG;
       applyQ();
     });
     return { s, inp, out };
@@ -742,9 +737,9 @@ function main() {
   const tipEl = $('tip-xyz');
   function syncSliders() {
     for (const { s, inp, out } of sliderEls) {
-      const v = s.pct ? q[s.k] * 100 : wrapPi(q[s.k]) * DEG;
+      const v = q[s.k] * DEG;
       if (document.activeElement !== inp) inp.value = v;
-      out.textContent = s.pct ? `${v.toFixed(0)}%` : `${v.toFixed(1)}°`;
+      out.textContent = `${v.toFixed(1)}°`;
     }
     const t = tipWorld();
     tipEl.textContent = `x ${(t.x * CM).toFixed(1)} · y ${(t.y * CM).toFixed(1)} · z ${(t.z * CM).toFixed(1)} cm`;
@@ -770,7 +765,7 @@ function main() {
     const p = fromCyl(c);
     marker.position.set(p.x, 0.01, p.z); marker.visible = true;
     setBusy(true);
-    const target = ik(c.r, c.phi, c.y);
+    const target = solveIK(fromCyl(c), 60);
     await moveJoints(target, 900);
     log(`ik      ▸ reach (${(p.x * CM).toFixed(1)}, ${(c.y * CM).toFixed(1)}, ${(p.z * CM).toFixed(1)}) cm  pan=${(wrapPi(target.pan) * DEG).toFixed(1)}°  lift=${(target.lift * DEG).toFixed(1)}°  elbow=${(target.elbow * DEG).toFixed(1)}°`, 'acc');
     setBusy(false);
@@ -812,7 +807,7 @@ function main() {
   syncSliders();
 
   // expose for debugging in the console
-  window.__arm = { q, ik, tipWorld, toCyl, fromCyl, objects, rollG, runCommand };
+  window.__arm = { q, so, solveIK, planGrasp, tipWorld, toCyl, fromCyl, objects, runCommand };
 }
 
 main();

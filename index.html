@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="assets/css/style.css" />
+  <link rel="stylesheet" href="assets/css/style.css?v=6" />
   <script type="importmap">
     {
       "imports": {
@@ -76,7 +76,7 @@
     <span class="logos-label">Where I've built things</span>
     <ul>
       <li title="LeRobot"><img src="assets/logos/huggingface.svg" alt="" class="logo-mark" /><span>LeRobot</span></li>
-      <li title="Boeing"><img src="assets/logos/boeing.svg" alt="" class="logo-mark" /><span>Boeing</span></li>
+      <li title="Boeing"><img src="assets/logos/boeing.svg" alt="Boeing" class="logo-word boeing" /></li>
       <li title="Infineon"><img src="assets/logos/infineon.svg" alt="Infineon" class="logo-word infineon" /></li>
       <li title="Purdue University · Flexi Lab"><img src="assets/logos/purdue.svg" alt="Purdue University" class="logo-word purdue" /></li>
     </ul>
@@ -141,10 +141,6 @@
           <div class="vp-overlay" id="vp-overlay"></div>
           <div class="vp-badge" id="vp-badge">Idle</div>
           <button class="vp-reset" id="vp-reset" title="Reset scene">Reset scene</button>
-          <figure class="hw-card">
-            <img src="assets/files/so101.jpg" alt="The real LeRobot SO-101 arm: white 3D-printed links with black servos" loading="lazy" />
-            <figcaption><span>Real hardware</span><b>LeRobot SO-101</b></figcaption>
-          </figure>
           <div class="vp-fallback" id="vp-fallback" hidden>3D demo needs WebGL and an internet connection to load three.js.</div>
         </div>
         <div class="console" id="console" aria-live="polite">
@@ -153,7 +149,7 @@
         </div>
       </div>
     </div>
-    <p class="demo-note">This is an in-browser re-creation of the system for illustration. Detections, confidences and planning energies are simulated. Kinematics and inverse kinematics are real.</p>
+    <p class="demo-note">This is an in-browser re-creation of the system for illustration. Detections, confidences and planning energies are simulated. The arm model and its kinematics are real: the LeRobot SO-101 from <a href="https://github.com/TheRobotStudio/SO-ARM100" target="_blank" rel="noopener">The Robot Studio</a> (Apache-2.0), driven by inverse kinematics.</p>
   </div>
 </section>
 
@@ -171,11 +167,19 @@
       <div class="xp-copy">
         <div class="xp-meta"><span class="xp-co">LeRobot</span><span class="xp-date">Jun 2026 – Present</span></div>
         <h3>Deployment Engineer</h3>
-        <ul class="xp-list">
-          <li>Implemented <b>world-model-based planning in latent space</b> for the LeRobot ecosystem, adding a planning approach next to its reactive imitation policies.</li>
-          <li>Introduced a <b>VLA pipeline</b> that combines a YOLOe model and the V-JEPA architecture with a <b>6-DoF arm</b> for pick-and-place.</li>
-          <li>Documented an example of <b>voice-commanded manipulation</b> on low-cost hardware, with Linux setup steps.</li>
-        </ul>
+        <p class="xp-summary">Bringing world-model planning to the LeRobot ecosystem and making it run on low-cost robot arms.</p>
+        <div class="xp-chips"><span>World-model planning</span><span>VLA pipeline</span><span>6-DoF arm</span></div>
+        <div class="xp-more" id="xp-more-lerobot">
+          <div class="xp-more-inner">
+            <ul class="xp-list">
+              <li>Implemented <b>world-model-based planning in latent space</b> for the LeRobot ecosystem, adding a planning approach next to its reactive imitation policies.</li>
+              <li>Introduced a <b>VLA pipeline</b> that combines a YOLOe model and the V-JEPA architecture with a <b>6-DoF arm</b> for pick-and-place.</li>
+              <li>Documented an example of <b>voice-commanded manipulation</b> on low-cost hardware, with Linux setup steps.</li>
+            </ul>
+            <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Latent planning</span><span>V-JEPA</span><span>YOLOe</span><span>Voice control</span><span>Linux</span></div>
+          </div>
+        </div>
+        <button class="xp-toggle" type="button" aria-expanded="false" aria-controls="xp-more-lerobot"><span>See more</span><svg class="xp-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
         <a class="link-arrow" href="#demo">Open the interactive demo <svg class="hover-arrow" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path class="ha-line" d="M0 5h7"></path><path class="ha-tip" d="M1 1l4 4-4 4"></path></svg></a>
       </div>
       <div class="xp-card compare-card">
@@ -200,11 +204,19 @@
       <div class="xp-copy">
         <div class="xp-meta"><span class="xp-co">Boeing</span><span class="xp-date">Jan – May 2026 · Charleston, SC</span></div>
         <h3>Process Engineer Intern</h3>
-        <ul class="xp-list">
-          <li>Designed a <b>digital twin</b> of an aircraft-interiors manufacturing line with modular, parallel workstation flows and configurable material-flow paths.</li>
-          <li>Built a <b>capacity model</b> with bottleneck identification that raised line throughput and <b>UPH by 33%</b>, resolving <b>3 bottlenecks</b> and improving OEE.</li>
-          <li>Created standard work and sensitivity models across <b>50+ components</b> for cross-site benchmarking of assembly flows.</li>
-        </ul>
+        <p class="xp-summary">Modeled an aircraft-interiors production line as a digital twin and used it to find and fix bottlenecks.</p>
+        <div class="xp-chips"><span>+33% UPH</span><span>3 bottlenecks resolved</span><span>50+ components</span></div>
+        <div class="xp-more" id="xp-more-boeing">
+          <div class="xp-more-inner">
+            <ul class="xp-list">
+              <li>Designed a <b>digital twin</b> of an aircraft-interiors manufacturing line with modular, parallel workstation flows and configurable material-flow paths.</li>
+              <li>Built a <b>capacity model</b> with bottleneck identification that raised line throughput and <b>UPH by 33%</b>, resolving <b>3 bottlenecks</b> and improving OEE.</li>
+              <li>Created standard work and sensitivity models across <b>50+ components</b> for cross-site benchmarking of assembly flows.</li>
+            </ul>
+            <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Digital twin</span><span>Capacity modeling</span><span>Line balancing</span><span>Standard work</span><span>Sensitivity analysis</span></div>
+          </div>
+        </div>
+        <button class="xp-toggle" type="button" aria-expanded="false" aria-controls="xp-more-boeing"><span>See more</span><svg class="xp-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
       </div>
       <div class="xp-card">
         <div class="card-head">
@@ -214,7 +226,7 @@
             <button data-mode="after">Rebalanced</button>
           </div>
         </div>
-        <canvas id="line-sim" height="230"></canvas>
+        <canvas id="line-sim" height="260"></canvas>
         <div class="kpis">
           <div><span class="kpi-label">Simulated UPH</span><span class="kpi-val" id="kpi-uph">–</span></div>
           <div><span class="kpi-label">Bottleneck cycle</span><span class="kpi-val" id="kpi-ct">–</span></div>
@@ -229,11 +241,19 @@
       <div class="xp-copy">
         <div class="xp-meta"><span class="xp-co">Infineon</span><span class="xp-date">Jun – Aug 2025 · Munich, DE</span></div>
         <h3>Failure Analysis Engineer Intern</h3>
-        <ul class="xp-list">
-          <li>Developed proprietary <b>data-analysis software</b> for test equipment, cutting die-testing <b>cycle time by 47%</b> and product lead time by <b>2 weeks</b>.</li>
-          <li>Trained an internal model on test data that improved early detection of <b>cracks by 15%</b> and <b>failed samples by 13%</b>.</li>
-          <li>Maintained standard work and web-based reporting systems for quality control across the line.</li>
-        </ul>
+        <p class="xp-summary">Built analysis software and a detection model that sped up semiconductor die testing.</p>
+        <div class="xp-chips"><span>−47% cycle time</span><span>−2 weeks lead time</span><span>+15% crack detection</span></div>
+        <div class="xp-more" id="xp-more-infineon">
+          <div class="xp-more-inner">
+            <ul class="xp-list">
+              <li>Developed proprietary <b>data-analysis software</b> for test equipment, cutting die-testing <b>cycle time by 47%</b> and product lead time by <b>2 weeks</b>.</li>
+              <li>Trained an internal model on test data that improved early detection of <b>cracks by 15%</b> and <b>failed samples by 13%</b>.</li>
+              <li>Maintained standard work and web-based reporting systems for quality control across the line.</li>
+            </ul>
+            <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Data analysis</span><span>Machine learning</span><span>Failure analysis</span><span>Quality control</span><span>Web reporting</span></div>
+          </div>
+        </div>
+        <button class="xp-toggle" type="button" aria-expanded="false" aria-controls="xp-more-infineon"><span>See more</span><svg class="xp-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
       </div>
       <div class="xp-card">
         <div class="card-head">
@@ -253,11 +273,19 @@
       <div class="xp-copy">
         <div class="xp-meta"><span class="xp-co">Purdue Flexi Lab</span><span class="xp-date">May 2025 – Aug 2026 · West Lafayette, IN</span></div>
         <h3>Undergraduate Researcher</h3>
-        <ul class="xp-list">
-          <li>Optimized simulation and rendering of <b>jet-engine digital twins by 20%</b> for edge devices, supporting factory simulation and layout validation.</li>
-          <li>Integrated interactive assets with <b>physical attributes</b> into simulated scenes for more realism.</li>
-          <li>Modeled <b>100+ parts in SOLIDWORKS</b>, including a jet engine and a yoke controller.</li>
-        </ul>
+        <p class="xp-summary">Made jet-engine digital twins faster and more realistic for edge devices.</p>
+        <div class="xp-chips"><span>+20% rendering speed</span><span>100+ CAD parts</span></div>
+        <div class="xp-more" id="xp-more-flexi">
+          <div class="xp-more-inner">
+            <ul class="xp-list">
+              <li>Optimized simulation and rendering of <b>jet-engine digital twins by 20%</b> for edge devices, supporting factory simulation and layout validation.</li>
+              <li>Integrated interactive assets with <b>physical attributes</b> into simulated scenes for more realism.</li>
+              <li>Modeled <b>100+ parts in SOLIDWORKS</b>, including a jet engine and a yoke controller.</li>
+            </ul>
+            <div class="xp-tags"><span class="xp-tags-label">Focus</span><span>Digital twins</span><span>Rendering optimization</span><span>Physics-based assets</span><span>SOLIDWORKS</span></div>
+          </div>
+        </div>
+        <button class="xp-toggle" type="button" aria-expanded="false" aria-controls="xp-more-flexi"><span>See more</span><svg class="xp-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
       </div>
       <div class="xp-card">
         <div class="card-head">
@@ -363,8 +391,8 @@
   <footer class="container footer">© <span id="year"></span> Tung Pham · West Lafayette, IN</footer>
 </section>
 
-<script src="assets/js/site.js"></script>
-<script src="assets/js/widgets.js"></script>
-<script type="module" src="assets/js/arm-demo.js"></script>
+<script src="assets/js/site.js?v=6"></script>
+<script src="assets/js/widgets.js?v=6"></script>
+<script type="module" src="assets/js/arm-demo.js?v=6"></script>
 </body>
 </html>

@@ -111,6 +111,17 @@
   }, { threshold: .5 });
   counters.forEach(c => cio.observe(c));
 
+  // ---------- Experience "See more" ----------
+  document.querySelectorAll('.xp-toggle').forEach(btn => {
+    const panel = document.getElementById(btn.getAttribute('aria-controls'));
+    btn.addEventListener('click', () => {
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', open);
+      panel.classList.toggle('open', open);
+      btn.querySelector('span').textContent = open ? 'See less' : 'See more';
+    });
+  });
+
   // ---------- Reveal ----------
   const revealEls = document.querySelectorAll('.section-head, .xp-row, .project-card, .skill-card, .stat');
   revealEls.forEach(el => el.classList.add('reveal'));
