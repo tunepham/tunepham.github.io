@@ -526,3 +526,4 @@ html[data-theme="dark"] .ab-btn.on { background: #ff7a1a; }
   .eng-help { font-size: 11px; right: 12px; }
   .kbd-help { display: none; }
 }
+.eng-loading { position: absolute; inset: 0; display: grid; place-items: center; font-size: 14px; font-weight: 600; color: var(--slate); pointer-events: none; }

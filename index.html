@@ -15,7 +15,7 @@
       document.documentElement.dataset.theme = t;
     })();
   </script>
-  <link rel="stylesheet" href="assets/css/style.css?v=18" />
+  <link rel="stylesheet" href="assets/css/style.css?v=22" />
   <script type="importmap">
     {
       "imports": {
@@ -312,15 +312,15 @@
       </div>
       <div class="xp-card engine-card">
         <div class="card-head">
-          <div class="card-title">Afterburning turbofan · 3D sandbox</div>
+          <div class="card-title">Jet engine · 3D sandbox from the CAD model</div>
           <div class="eng-hud">
             <span>N1 <b id="eng-n1">0%</b></span><span>EGT <b id="eng-egt">–</b></span><span>Thrust <b id="eng-thrust">0 kN</b></span><span>AB <b id="eng-ab">OFF</b></span>
           </div>
         </div>
-        <div class="engine-vp" id="engine-vp" tabindex="0" aria-label="3D jet engine sandbox. Drag to orbit, drag the engine to move it, W A S D to walk, Q and E to rotate the engine, up and down arrows for throttle.">
+        <div class="engine-vp" id="engine-vp" tabindex="0" aria-label="3D jet engine sandbox. Drag to orbit, drag the engine to move it. Up and down arrows set the throttle, B toggles afterburner, W A S D walk, Q and E rotate the engine, R resets.">
           <div class="vp-fallback" id="engine-fallback" hidden>This demo needs WebGL.</div>
           <button class="vp-reset" id="eng-reset" type="button">Reset</button>
-          <div class="eng-help">Drag to orbit · scroll to zoom · drag the engine to move it<span class="kbd-help"><br />Click here, then <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Q</kbd><kbd>E</kbd> turn engine · <kbd>↑</kbd><kbd>↓</kbd> throttle</span></div>
+          <div class="eng-help">Drag to orbit · scroll to zoom · drag the engine to move it<span class="kbd-help"><br />Click here, then <kbd>↑</kbd><kbd>↓</kbd> throttle · <kbd>B</kbd> afterburner · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Q</kbd><kbd>E</kbd> turn engine · <kbd>R</kbd> reset</span></div>
         </div>
         <div class="eng-controls">
           <label class="throttle">Throttle
@@ -328,7 +328,7 @@
           </label>
           <button class="btn btn-small ab-btn" id="eng-ab-btn" type="button">Afterburner</button>
         </div>
-        <p class="card-foot">A procedural model of the SOLIDWORKS engine. The fan has spool inertia, the nozzle petals open in afterburner, and the exhaust pushes the cones and crates on the pad.</p>
+        <p class="card-foot">The engine is my SOLIDWORKS assembly, converted from its STEP file to a web mesh (745 parts). The rotor spins with spool lag and the nozzle petals open in afterburner. The trees downstream are spring-damper models: they bend and sway in the exhaust, shed leaves, and uproot when the bending gets too large.</p>
       </div>
     </article>
   </div>
@@ -425,9 +425,9 @@
   <footer class="container footer">© <span id="year"></span> Tung Pham · West Lafayette, IN</footer>
 </section>
 
-<script src="assets/js/site.js?v=18"></script>
-<script src="assets/js/widgets.js?v=18"></script>
-<script type="module" src="assets/js/arm-demo.js?v=18"></script>
-<script type="module" src="assets/js/engine-demo.js?v=18"></script>
+<script src="assets/js/site.js?v=22"></script>
+<script src="assets/js/widgets.js?v=22"></script>
+<script type="module" src="assets/js/arm-demo.js?v=22"></script>
+<script type="module" src="assets/js/engine-demo.js?v=22"></script>
 </body>
 </html>

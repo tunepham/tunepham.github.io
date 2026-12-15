@@ -1,7 +1,8 @@
 /* =========================================================
    Jet engine sandbox (Purdue Flexi Lab)
-   A procedural afterburning turbofan on a test stand: throttle with spool lag, spinning fan,
-   variable nozzle, afterburner plume with shock diamonds, and loose props the exhaust can push.
+   The engine is the SOLIDWORKS assembly (JET ENGINE.STEP) tessellated to a web mesh: its rotor spins with
+   spool lag, the variable-nozzle petals open in afterburner, and trees downstream bend, sway, shed leaves
+   and uproot in the exhaust (spring-damper trunks with gravity, rigid-body falls, ground friction).
    ========================================================= */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -95,219 +96,83 @@ function main() {
   applyTheme();
   addEventListener('themechange', applyTheme);
 
-  // ---------------- Materials ----------------
-  const M = {
-    case: new THREE.MeshStandardMaterial({ color: 0x6f737a, metalness: 0.55, roughness: 0.42, side: THREE.DoubleSide }),
-    caseIn: new THREE.MeshStandardMaterial({ color: 0x2c2f34, metalness: 0.5, roughness: 0.5, side: THREE.DoubleSide }),
-    core: new THREE.MeshStandardMaterial({ color: 0xc9ccd1, metalness: 0.6, roughness: 0.3, side: THREE.DoubleSide }),
-    hot: new THREE.MeshStandardMaterial({ color: 0x18191c, metalness: 0.4, roughness: 0.45, side: THREE.DoubleSide }),
-    petal: new THREE.MeshStandardMaterial({ color: 0xd9dbdf, metalness: 0.65, roughness: 0.32, side: THREE.DoubleSide }),
-    bolt: new THREE.MeshStandardMaterial({ color: 0xd8c9b0, metalness: 0.3, roughness: 0.5 }),
-    boltDark: new THREE.MeshStandardMaterial({ color: 0x3b3e44, metalness: 0.6, roughness: 0.4 }),
-    blade: new THREE.MeshStandardMaterial({ color: 0x2a2c31, metalness: 0.7, roughness: 0.3, side: THREE.DoubleSide, transparent: true }),
-    spinner: new THREE.MeshStandardMaterial({ color: 0x141518, metalness: 0.6, roughness: 0.22 }),
-    steel: new THREE.MeshStandardMaterial({ color: 0x39404c, metalness: 0.5, roughness: 0.5 }),
-    yellow: new THREE.MeshStandardMaterial({ color: 0xf5b301, metalness: 0.1, roughness: 0.6 }),
+  // ---------------- Materials for the CAD parts (double-sided: CAD face winding isn't consistent) ----------------
+  const std = (color, metalness, roughness, extra = {}) => new THREE.MeshStandardMaterial({ color, metalness, roughness, side: THREE.DoubleSide, ...extra });
+  const MAT = {
+    casing: std(0x5f636a, 0.55, 0.38),
+    combustor: std(0xc6cad0, 0.7, 0.28),
+    dark: std(0x232428, 0.45, 0.45, { emissive: 0xff5a1f, emissiveIntensity: 0 }),
+    fastener: std(0xd4c5aa, 0.35, 0.45),
+    petal: std(0xd8dadf, 0.65, 0.3),
+    lever: std(0xa9adb4, 0.6, 0.35),
+    nose: std(0x131417, 0.6, 0.2),
+    fan: std(0x34373d, 0.7, 0.3),
+    compressor: std(0x9ea4ac, 0.8, 0.28),
+    turbine: std(0x8c8177, 0.7, 0.35, { emissive: 0xff5a1f, emissiveIntensity: 0 }),
+    hotcase: std(0x1e1f23, 0.45, 0.42),
+    nozzle: std(0xcfd2d7, 0.65, 0.3),
   };
+  const steel = std(0x39404c, 0.5, 0.5);
+  const yellow = std(0xf5b301, 0.1, 0.6);
   const shadow = m => { m.castShadow = true; m.receiveShadow = true; return m; };
-  const lathe = (pts, mat, seg = 64) => shadow(new THREE.Mesh(new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), seg), mat));
 
-  // ---------------- The engine (built along local +Y = intake, then laid along world X) ----------------
+  // ---------------- The engine: tessellated from the SOLIDWORKS STEP assembly ----------------
   const rig = new THREE.Group();            // stand + engine, draggable as one
   scene.add(rig);
-  const eng = new THREE.Group();
+  const eng = new THREE.Group();            // engine frame: local +Y = intake; laid along world X
   eng.rotation.z = Math.PI / 2;             // local +Y (intake) → world −X; exhaust points to world +X
   eng.position.y = 2.25;
   rig.add(eng);
+  const cad = new THREE.Group();            // CAD frame: millimetres, axis along +X = intake
+  cad.rotation.z = Math.PI / 2;             // CAD +X → engine local +Y
+  cad.scale.setScalar(0.01);                // 1 scene unit = 100 mm
+  eng.add(cad);
+  const rotor = new THREE.Group();          // everything on the main shaft spins about CAD X
+  cad.add(rotor);
+  const petals = [];                        // variable-nozzle petals, each hinged at its upstream edge
 
-  // Bolt heads (instanced): rings of bolts around the axis or around a pod's face.
-  const boltGeo = new THREE.CylinderGeometry(0.038, 0.038, 0.06, 8);
-  const boltSets = { light: [], dark: [] };
-  function boltRing(y, r, n, kind = 'light', phase = 0) {
-    for (let i = 0; i < n; i++) {
-      const a = phase + i / n * Math.PI * 2;
-      const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0, -a, Math.PI / 2)).setPosition(Math.cos(a) * r, y, Math.sin(a) * r);
-      boltSets[kind].push(m);
+  const loading = document.createElement('div');
+  loading.className = 'eng-loading';
+  loading.textContent = 'Loading the CAD model…';
+  vp.appendChild(loading);
+
+  async function loadCAD() {
+    const base = new URL('../engine/', import.meta.url);
+    const [man, buf] = await Promise.all([
+      fetch(new URL('engine.json', base)).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+      fetch(new URL('engine.bin', base)).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); }),
+    ]);
+    const { center: c, half } = man;
+    cad.position.y = -c[0] * 0.01;          // centre the engine lengthwise on the stand
+    for (const e of man.meshes) {
+      const qv = new Int16Array(buf, e.posOffset, e.vertices * 3);
+      const pos = new Float32Array(qv.length);
+      for (let i = 0; i < qv.length; i++) pos[i] = qv[i] / 32767 * half + c[i % 3];
+      const idx = e.idx32 ? new Uint32Array(buf, e.idxOffset, e.triangles * 3) : new Uint16Array(buf, e.idxOffset, e.triangles * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.computeVertexNormals();
+      const mesh = shadow(new THREE.Mesh(geo, MAT[e.mat] || MAT.casing));
+      if (e.motion === 'rotor') rotor.add(mesh);
+      else if (e.motion === 'petal') {
+        const pivot = new THREE.Group();
+        pivot.position.fromArray(e.hinge);
+        mesh.position.set(-e.hinge[0], -e.hinge[1], -e.hinge[2]);
+        pivot.add(mesh);
+        pivot.userData.axis = new THREE.Vector3().fromArray(e.axis);
+        cad.add(pivot);
+        petals.push(pivot);
+      } else cad.add(mesh);
     }
+    loading.remove();
   }
+  loadCAD().catch(err => { loading.textContent = 'Could not load the CAD model.'; console.error(err); });
 
-  // Intake + fan case: grooved outer skin, smooth inner duct
-  eng.add(lathe([[1.06, 4.62], [1.18, 4.66], [1.27, 4.55], [1.28, 4.3], [1.28, 1.75], [1.18, 1.62]], M.case));
-  eng.add(lathe([[1.06, 4.62], [1.1, 4.4], [1.12, 3.6], [1.08, 2.9], [0.98, 1.7]], M.caseIn));
-  for (let i = 0; i < 11; i++) {
-    const ring = shadow(new THREE.Mesh(new THREE.TorusGeometry(1.285, 0.018, 6, 72), M.case));
-    ring.rotation.x = Math.PI / 2; ring.position.y = 2.05 + i * 0.12;
-    eng.add(ring);
-  }
-  boltRing(4.22, 1.29, 14, 'light'); boltRing(3.55, 1.29, 14, 'light', 0.2); boltRing(2.95, 1.29, 14, 'light');
-  // flange between fan case and core
-  const fl1 = shadow(new THREE.Mesh(new THREE.CylinderGeometry(1.32, 1.32, 0.1, 64), M.case)); fl1.position.y = 1.72; eng.add(fl1);
-  boltRing(1.72, 1.33, 40, 'light');
-
-  // Fan rotor: twisted, swept blades + ogive spinner
-  const fan = new THREE.Group();
-  fan.position.y = 3.95;
-  eng.add(fan);
-  const BLADES = 22;
-  const bladeGeo = (() => {
-    const g = new THREE.BoxGeometry(0.84, 0.36, 0.035, 10, 4, 1);
-    g.translate(0.42 + 0.27, 0, 0);
-    const p = g.attributes.position, v = new THREE.Vector3();
-    for (let i = 0; i < p.count; i++) {
-      v.fromBufferAttribute(p, i);
-      const k = (v.x - 0.27) / 0.84;               // 0 at hub → 1 at tip
-      const chord = lerp(0.75, 1.2, k);
-      let y = v.y * chord, z = v.z;
-      const twist = lerp(1.05, 0.42, k);           // blade angle flattens toward the tip
-      const yy = y * Math.cos(twist) - z * Math.sin(twist), zz = y * Math.sin(twist) + z * Math.cos(twist);
-      p.setXYZ(i, v.x, yy - 0.05 * k * k, zz + 0.1 * k * k);
-    }
-    g.computeVertexNormals();
-    return g;
-  })();
-  for (let i = 0; i < BLADES; i++) {
-    const b = shadow(new THREE.Mesh(bladeGeo, M.blade));
-    b.rotation.y = i / BLADES * Math.PI * 2;
-    fan.add(b);
-  }
-  const hub = shadow(new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.32, 0.4, 32), M.spinner));
-  fan.add(hub);
-  const spinPts = [];
-  for (let i = 0; i <= 16; i++) { const t = i / 16; spinPts.push([0.32 * Math.sqrt(1 - t * t * 0.98) * (1 - t * 0.15), 0.18 + t * 0.78]); }
-  spinPts.push([0, 0.97]);
-  const spinner = lathe(spinPts, M.spinner, 48);
-  fan.add(spinner);
-  // swirl marks on the spinner so its rotation reads at low speed
-  const markMat = new THREE.MeshBasicMaterial({ color: 0x8c9099 });
-  for (let i = 0; i < 3; i++) {
-    const mk = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.36, 0.11), markMat);
-    const a = i / 3 * Math.PI * 2;
-    mk.position.set(Math.cos(a) * 0.26, 0.42, Math.sin(a) * 0.26);
-    mk.rotation.set(0.45, -a, 0);
-    fan.add(mk);
-  }
-  // motion-blur disc that fades in as the fan spools up
-  const blurMat = new THREE.MeshBasicMaterial({ color: 0x3a3d44, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
-  const blurDisc = new THREE.Mesh(new THREE.RingGeometry(0.3, 1.11, 64), blurMat);
-  blurDisc.rotation.x = Math.PI / 2;
-  fan.add(blurDisc);
-  // stator vanes behind the fan
-  for (let i = 0; i < 30; i++) {
-    const s = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.12, 0.02), M.caseIn);
-    const a = i / 30 * Math.PI * 2;
-    s.position.set(Math.cos(a) * 0.66, 3.45, Math.sin(a) * 0.66);
-    s.rotation.set(0.5, -a, 0);
-    eng.add(s);
-  }
-  const coreFace = shadow(new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.05, 48), M.caseIn));
-  coreFace.position.y = 3.3; eng.add(coreFace);
-
-  // Core casing (compressor / combustor) with four radial pods
-  eng.add(lathe([[1.18, 1.68], [1.02, 1.55], [1.05, 1.1], [1.0, 0.4], [0.95, -0.35], [1.02, -0.5]], M.core));
-  const fl2 = shadow(new THREE.Mesh(new THREE.CylinderGeometry(1.08, 1.08, 0.12, 64), M.core)); fl2.position.y = 1.28; eng.add(fl2);
-  boltRing(1.28, 1.09, 30, 'light', 0.05);
-  const fl3 = shadow(new THREE.Mesh(new THREE.CylinderGeometry(1.06, 1.06, 0.1, 64), M.core)); fl3.position.y = -0.45; eng.add(fl3);
-  boltRing(-0.45, 1.07, 30, 'light');
-  const podGeo = new THREE.CylinderGeometry(0.23, 0.25, 0.75, 24);
-  const podRib = new THREE.CylinderGeometry(0.27, 0.27, 0.06, 24);
-  const podFace = new THREE.CylinderGeometry(0.33, 0.33, 0.1, 32);
-  const hexCap = new THREE.CylinderGeometry(0.12, 0.12, 0.1, 6);
-  for (let k = 0; k < 4; k++) {
-    const a = Math.PI / 4 + k * Math.PI / 2;
-    const pod = new THREE.Group();
-    pod.position.y = 0.55;
-    pod.rotation.y = -a;
-    eng.add(pod);
-    const arm = new THREE.Group();           // local +Y of `arm` points radially outward
-    arm.rotation.z = -Math.PI / 2;
-    pod.add(arm);
-    const body = shadow(new THREE.Mesh(podGeo, M.core)); body.position.y = 1.2; arm.add(body);
-    for (let r = 0; r < 4; r++) { const rb = shadow(new THREE.Mesh(podRib, M.core)); rb.position.y = 0.98 + r * 0.15; arm.add(rb); }
-    const face = shadow(new THREE.Mesh(podFace, M.core)); face.position.y = 1.6; arm.add(face);
-    const cap = shadow(new THREE.Mesh(hexCap, M.boltDark)); cap.position.y = 1.69; arm.add(cap);
-    // bolt circle on the pod face, as instanced bolts expressed in engine space
-    pod.updateMatrix(); arm.updateMatrix();
-    const toEng = new THREE.Matrix4().copy(pod.matrix).multiply(arm.matrix);
-    for (let i = 0; i < 9; i++) {
-      const b = i / 9 * Math.PI * 2;
-      const m = new THREE.Matrix4().makeTranslation(Math.cos(b) * 0.25, 1.67, Math.sin(b) * 0.25);
-      boltSets.light.push(toEng.clone().multiply(m));
-    }
-  }
-
-  // Hot section: black turbine casing with bands, access panels and dark bolts
-  eng.add(lathe([[1.02, -0.5], [1.16, -0.7], [1.2, -1.2], [1.21, -2.2], [1.24, -2.45]], M.hot));
-  [-0.75, -1.55, -2.32].forEach(y => {
-    const band = shadow(new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 0.13, 64), M.hot));
-    band.position.y = y; eng.add(band);
-    boltRing(y, 1.26, 26, 'dark');
-  });
-  for (let k = 0; k < 4; k++) {
-    const a = k * Math.PI / 2 + 0.3;
-    const pnl = shadow(new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.34), M.boltDark));
-    pnl.position.set(Math.cos(a) * 1.22, -1.15, Math.sin(a) * 1.22);
-    pnl.rotation.y = -a;
-    eng.add(pnl);
-  }
-  // glowing turbine face deep in the exhaust
-  const glowMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xff5a1f, emissiveIntensity: 0, metalness: 0.3, roughness: 0.6 });
-  const tFace = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.04, 48), glowMat);
-  tFace.position.y = -2.0; eng.add(tFace);
-  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.9, 32), glowMat);
-  cone.position.y = -2.45; cone.rotation.x = Math.PI; eng.add(cone);
-  const duct = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.9, 48, 1, true), M.caseIn);
-  duct.position.y = -2.65; eng.add(duct);
-
-  // Convergent-divergent nozzle: hinged petals + actuator rods
-  const PETALS = 26;
-  const petals = [];
-  const petalGeo = new THREE.BoxGeometry(2 * Math.PI * 1.24 / PETALS * 1.12, 2.15, 0.035);
-  petalGeo.translate(0, -1.075, 0);
-  const rodGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 6);
-  for (let i = 0; i < PETALS; i++) {
-    const a = i / PETALS * Math.PI * 2;
-    const hinge = new THREE.Group();
-    hinge.position.set(Math.cos(a) * 1.22, -2.45, Math.sin(a) * 1.22);
-    hinge.rotation.y = -a + Math.PI / 2;
-    eng.add(hinge);
-    const flap = shadow(new THREE.Mesh(petalGeo, M.petal));
-    hinge.add(flap);
-    petals.push(flap);
-    // a raised stiffener on each petal
-    const rib = shadow(new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.1, 0.05), M.petal));
-    rib.position.set(0, -1.05, 0.04); flap.add(rib);
-    if (i % 2 === 0) {
-      const rod = shadow(new THREE.Mesh(rodGeo, M.core));
-      rod.userData = { a };
-      eng.add(rod);
-      flap.userData.rod = rod;
-    }
-  }
-  function setNozzle(open) {          // open 0..1: petals splay outward
-    const ang = lerp(0.05, 0.2, open);
-    const p = new THREE.Vector3(), q = new THREE.Vector3();
-    for (const f of petals) {
-      f.rotation.x = -ang;
-      const rod = f.userData.rod;
-      if (!rod) continue;
-      const a = rod.userData.a;
-      // rod from the turbine band to the middle of the petal
-      p.set(Math.cos(a) * 1.3, -1.6, Math.sin(a) * 1.3);
-      f.updateMatrixWorld(true);
-      q.set(0, -1.1, 0.06).applyMatrix4(f.matrixWorld).applyMatrix4(new THREE.Matrix4().copy(eng.matrixWorld).invert());
-      rod.position.copy(p).add(q).multiplyScalar(0.5);
-      rod.scale.y = p.distanceTo(q);
-      rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), q.clone().sub(p).normalize());
-    }
-  }
-
-  // Instanced bolts
-  for (const [kind, mat] of [['light', M.bolt], ['dark', M.boltDark]]) {
-    const list = boltSets[kind];
-    const im = new THREE.InstancedMesh(boltGeo, mat, list.length);
-    list.forEach((m, i) => im.setMatrixAt(i, m));
-    im.castShadow = true;
-    eng.add(im);
+  const PETAL_SIGN = -1;                    // measured: negative rotation about the stored tangent swings a petal outward
+  function setNozzle(open) {                // open 0..1
+    const a = PETAL_SIGN * lerp(0, 0.09, open);
+    for (const p of petals) p.quaternion.setFromAxisAngle(p.userData.axis, a);
   }
 
   // ---------------- Afterburner plume ----------------
@@ -365,72 +230,221 @@ function main() {
   const haze = new THREE.Mesh(hazeGeo, hazeMat);
   plume.add(haze);
 
-  // ---------------- Test stand ----------------
+  // ---------------- Test stand (cradles sized to the CAD casing radii) ----------------
   const stand = new THREE.Group();
   rig.add(stand);
-  const base = shadow(new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.28, 2.6), M.steel)); base.position.y = 0.14; stand.add(base);
-  [-1.29, 1.29].forEach(z => { const e = shadow(new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.05, 0.08), M.yellow)); e.position.set(0, 0.3, z); stand.add(e); });
-  [-1.9, 1.6].forEach(x => {
+  const base = shadow(new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.28, 2.8), steel)); base.position.y = 0.14; stand.add(base);
+  [-1.39, 1.39].forEach(z => { const e = shadow(new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.05, 0.08), yellow)); e.position.set(0, 0.3, z); stand.add(e); });
+  [[-2.3, 1.29], [2.45, 1.58]].forEach(([x, r]) => {
+    const bottom = 2.25 - r;
     [-0.55, 0.55].forEach(z => {
-      const post = shadow(new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.1, 0.16), M.steel));
-      post.position.set(x, 0.8, z); post.rotation.x = z > 0 ? -0.25 : 0.25; stand.add(post);
+      const h = bottom - 0.2;
+      const post = shadow(new THREE.Mesh(new THREE.BoxGeometry(0.16, h + 0.1, 0.16), steel));
+      post.position.set(x, 0.28 + h / 2, z * (1 + r * 0.25)); stand.add(post);
     });
-    const cradle = shadow(new THREE.Mesh(new THREE.TorusGeometry(1.32, 0.07, 8, 32, Math.PI * 0.8), M.steel));
+    const cradle = shadow(new THREE.Mesh(new THREE.TorusGeometry(r + 0.06, 0.07, 8, 40, Math.PI * 0.8), steel));
     cradle.position.set(x, 2.25, 0); cradle.rotation.set(0, Math.PI / 2, Math.PI * 1.1); stand.add(cradle);
   });
 
-  // ---------------- Loose props the exhaust can push ----------------
-  const props = [];
-  const coneGeo = new THREE.ConeGeometry(0.28, 0.75, 20);
-  coneGeo.translate(0, 0.375, 0);
-  const coneMat = new THREE.MeshStandardMaterial({ color: 0xff6a2b, roughness: 0.6 });
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0xb08a5a, roughness: 0.85 });
-  const PROP_START = [
-    ['cone', 9.5, -0.7], ['cone', 10.5, 0.8], ['cone', 12.5, -0.2], ['cone', 14, 1.4],
-    ['crate', 11.5, -1.8], ['crate', 15.5, 0.2], ['cone', 17, -1.1],
+  // ---------------- Trees: spring-damper trunks that bend, sway and can uproot in the exhaust ----------------
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.9, flatShading: true });
+  const leafMats = [0x3f8f4a, 0x2f7a43, 0x5aa04f, 0x4b8a3a].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, flatShading: true }));
+  const G = 9.81;
+  const trees = [];
+  // [x, z, height, kind] — downstream trees sit in the jet; the rest frame the pad
+  const TREE_SPOTS = [
+    [8.6, -0.9, 2.4, 'pine'], [10.2, 1.1, 2.9, 'round'], [11.8, -1.7, 3.3, 'pine'], [13.4, 0.4, 3.8, 'round'],
+    [15.2, -0.6, 3.1, 'pine'], [16.8, 1.9, 4.2, 'round'], [18.6, -0.2, 4.6, 'pine'], [20.6, -2.0, 3.6, 'round'],
+    [22.5, 1.2, 4.8, 'pine'],
+    [-6.5, -6.5, 4.2, 'round'], [-9.5, 5.5, 5.0, 'pine'], [2.5, -8.5, 4.6, 'pine'], [6.5, 7.8, 3.9, 'round'],
+    [-13, -1.5, 5.4, 'pine'], [14, -8.5, 4.4, 'round'], [24, 7, 5.2, 'pine'], [-3, -11, 3.6, 'round'],
   ];
-  for (const [kind, x, z] of PROP_START) {
-    const holder = new THREE.Group();
-    const mesh = shadow(new THREE.Mesh(kind === 'cone' ? coneGeo : new THREE.BoxGeometry(0.8, 0.8, 0.8), kind === 'cone' ? coneMat : crateMat));
-    if (kind === 'crate') mesh.position.y = 0.4;
-    holder.add(mesh);
-    scene.add(holder);
-    props.push({ kind, holder, mesh, x0: x, z0: z, vel: new THREE.Vector3(), tilt: 0, spin: 0, r: kind === 'cone' ? 0.32 : 0.5, mass: kind === 'cone' ? 1 : 4 });
-  }
-  function resetProps() {
-    for (const p of props) {
-      p.holder.position.set(p.x0, 0, p.z0);
-      p.holder.rotation.set(0, Math.random() * 3, 0);
-      p.mesh.rotation.set(0, 0, 0);
-      p.mesh.position.y = p.kind === 'crate' ? 0.4 : 0;
-      p.vel.set(0, 0, 0); p.tilt = 0;
+  function makeTree([x, z, H, kind], i) {
+    const root = new THREE.Group();
+    root.position.set(x, 0, z);
+    scene.add(root);
+    const N = 3, trunkH = kind === 'pine' ? H * 0.42 : H * 0.55, L = trunkH / N, r0 = 0.07 + H * 0.035;
+    const segs = [];
+    let parent = root;
+    for (let j = 0; j < N; j++) {
+      const seg = new THREE.Group();
+      seg.position.y = j ? L : 0;
+      const ra = r0 * (1 - j / N * 0.55), rb = r0 * (1 - (j + 1) / N * 0.55);
+      const g = new THREE.CylinderGeometry(rb, ra, L * 1.02, 7);
+      g.translate(0, L / 2, 0);
+      seg.add(shadow(new THREE.Mesh(g, trunkMat)));
+      parent.add(seg);
+      segs.push(seg);
+      parent = seg;
     }
+    const crown = new THREE.Group();
+    crown.position.y = L;
+    crown.rotation.y = i * 1.7;
+    parent.add(crown);
+    const leaf = leafMats[i % leafMats.length];
+    const canopyH = H - trunkH;
+    if (kind === 'pine') {
+      for (let k = 0; k < 3; k++) {
+        const rr = (0.95 - k * 0.25) * H * 0.26, hh = canopyH * (0.55 - k * 0.08);
+        const c = shadow(new THREE.Mesh(new THREE.ConeGeometry(rr, hh, 8), leaf));
+        c.position.y = -canopyH * 0.12 + k * canopyH * 0.3 + hh / 2;
+        crown.add(c);
+      }
+    } else {
+      [[0, 0.45, 0, 0.5], [0.28, 0.3, 0.1, 0.36], [-0.25, 0.32, -0.12, 0.38], [0.05, 0.72, -0.05, 0.34]].forEach(([a, b, cc, s]) => {
+        const m = shadow(new THREE.Mesh(new THREE.IcosahedronGeometry(s * canopyH, 0), leaf));
+        m.position.set(a * canopyH, b * canopyH, cc * canopyH);
+        crown.add(m);
+      });
+    }
+    // lumped model: crown mass at height hc; small-angle stiffness gives a ~0.6–1 Hz sway, lightly damped
+    const hc = trunkH + canopyH * 0.45;
+    const mass = 30 * H * H;                                   // kg, grows with size
+    const fn = 1.25 - H * 0.12;                                // Hz, taller trees sway slower
+    const wn = 2 * Math.PI * fn;
+    return {
+      root, segs, x0: x, z0: z, H, hc, mass, wn, zeta: 0.12, area: (kind === 'pine' ? 0.9 : 1.3) * canopyH * canopyH,
+      th: new THREE.Vector2(), om: new THREE.Vector2(), state: 'standing', fall: 0, fallV: 0, dir: new THREE.Vector2(1, 0),
+      vel: new THREE.Vector2(), seed: i * 12.9898, breakAt: 0.62 + (i % 3) * 0.06,
+    };
   }
-  resetProps();
+  TREE_SPOTS.forEach((s, i) => trees.push(makeTree(s, i)));
+  function resetTrees() {
+    for (const t of trees) {
+      t.root.position.set(t.x0, 0, t.z0);
+      t.root.quaternion.identity();
+      t.th.set(0, 0); t.om.set(0, 0); t.vel.set(0, 0);
+      t.state = 'standing'; t.fall = 0; t.fallV = 0;
+      t.segs.forEach(s => s.quaternion.identity());
+    }
+    leaves.forEach(l => { l.life = 0; });
+  }
+
+  // Blown leaves (instanced quads)
+  const LEAF_N = 260;
+  const leafGeo = new THREE.PlaneGeometry(0.12, 0.08);
+  const leafInst = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ color: 0x4f9a45, side: THREE.DoubleSide, roughness: 0.8 }), LEAF_N);
+  leafInst.frustumCulled = false;
+  scene.add(leafInst);
+  const leaves = Array.from({ length: LEAF_N }, () => ({ life: 0, p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3() }));
+  let leafCursor = 0;
+  const _m4 = new THREE.Matrix4(), _q4 = new THREE.Quaternion(), _s4 = new THREE.Vector3(1, 1, 1), _zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  function spawnLeaf(at, wind) {
+    const l = leaves[leafCursor = (leafCursor + 1) % LEAF_N];
+    l.life = 4 + Math.random() * 3;
+    l.p.copy(at).add(new THREE.Vector3((Math.random() - 0.5) * 0.8, (Math.random() - 0.3) * 0.8, (Math.random() - 0.5) * 0.8));
+    l.v.set(wind.x * 0.6 + (Math.random() - 0.5), 0.5 + Math.random() * 1.5, wind.y * 0.6 + (Math.random() - 0.5));
+    l.r.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    l.w.set(Math.random() * 8 - 4, Math.random() * 8 - 4, Math.random() * 8 - 4);
+  }
+
+  // Exhaust dynamic pressure at a ground point: decays downstream and off-axis (free-jet spreading).
+  const _o = new THREE.Vector3(), _d = new THREE.Vector3(), _crown = new THREE.Vector3();
+  function jetAt(px, pz, thrust) {
+    const rx = px - _o.x, rz = pz - _o.z;
+    const s = rx * _d.x + rz * _d.z;
+    if (s <= 0) return 0;
+    const lat = Math.hypot(rx - _d.x * s, rz - _d.z * s);
+    const L = 9 + thrust * 0.2, w = 1.0 + s * 0.2;
+    if (s > L) return 0;
+    return thrust * 1000 * Math.pow(1 - s / L, 1.6) * Math.exp(-((lat / w) ** 2)) / (w * w);  // Pa-ish
+  }
+  const noise = (t, s) => Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 4.3 + s * 2.1) * 0.3 + Math.sin(t * 9.1 + s * 0.7) * 0.2;
+
+  function updateTrees(dt, thrust) {
+    plume.getWorldPosition(_o);
+    _d.set(1, 0, 0).applyQuaternion(rig.quaternion); _d.y = 0; _d.normalize();
+    const breeze = 0.9;                                                     // ambient wind, m/s-ish
+    for (const t of trees) {
+      const px = t.root.position.x, pz = t.root.position.z;
+      const q = jetAt(px, pz, thrust);
+      // aerodynamic drag on the crown: F = q · Cd · A, buffeted by turbulence
+      const gust = 1 + 0.35 * noise(time * 1.3, t.seed);
+      const F = q * 0.5 * 0.9 * t.area * gust;
+      const fx = _d.x * F + t.mass * breeze * 1.2 * noise(time * 0.6, t.seed + 3);
+      const fz = _d.z * F + t.mass * breeze * 1.2 * noise(time * 0.5, t.seed + 7);
+      if (t.state === 'standing') {
+        // θ'' = (F·hc)/(m·hc²) − ωn²·θ − 2ζωn·θ' + (g/hc)·sinθ   (bending spring, damping, P-Δ from gravity)
+        const I = t.mass * t.hc * t.hc;
+        const mag = t.th.length(), pd = mag > 1e-6 ? (G / t.hc) * Math.sin(mag) / mag : G / t.hc;
+        for (const [k, f] of [['x', fx], ['y', fz]]) {
+          const acc = f * t.hc / I - t.wn * t.wn * t.th[k] - 2 * t.zeta * t.wn * t.om[k] + pd * t.th[k];
+          t.om[k] += acc * dt;
+          t.th[k] += t.om[k] * dt;
+        }
+        const ang = t.th.length();
+        // the trunk curves: lower segments take less of the bend than the top
+        if (ang > 1e-5) {
+          const ax = new THREE.Vector3(t.th.y / ang, 0, -t.th.x / ang);
+          t.segs.forEach((s, j) => s.quaternion.setFromAxisAngle(ax, ang * [0.22, 0.33, 0.45][j]));
+        }
+        if (q > 400 && Math.random() < Math.min(0.3, dt * q * 0.002)) {               // strong wind strips leaves
+          t.segs[2].getWorldPosition(_crown); _crown.y += t.H * 0.25;
+          spawnLeaf(_crown, new THREE.Vector2(_d.x * Math.sqrt(q) * 0.5, _d.z * Math.sqrt(q) * 0.5));
+        }
+        if (ang > t.breakAt) {                                         // roots fail: the tree goes over
+          t.state = 'falling'; t.fall = ang * 0.6; t.fallV = t.om.length() * 0.5; t.dir.copy(t.th).normalize();
+        }
+      } else {
+        // rigid fall about the base: φ'' = (3g / 2h)·sinφ + drag torque, until it lands
+        if (t.state === 'falling') {
+          const h = t.H;
+          t.fallV += ((3 * G / (2 * h)) * Math.sin(t.fall) + F * 0.5 / (t.mass * h)) * dt;
+          t.fall += t.fallV * dt;
+          if (t.fall >= Math.PI / 2 - 0.05) { t.fall = Math.PI / 2 - 0.05; t.fallV *= -0.25; if (Math.abs(t.fallV) < 0.3) { t.fallV = 0; t.state = 'down'; } }
+          t.segs.forEach(s => s.quaternion.slerp(new THREE.Quaternion(), Math.min(1, dt * 4)));
+        }
+        // a fallen tree slides along the ground when the jet pushes harder than friction
+        const push = F / t.mass, mu = 0.6 * G;
+        if (push > mu) { t.vel.x += _d.x * (push - mu) * dt; t.vel.y += _d.z * (push - mu) * dt; }
+        t.vel.multiplyScalar(Math.max(0, 1 - mu * 0.4 * dt));
+        t.root.position.x += t.vel.x * dt; t.root.position.z += t.vel.y * dt;
+        const ax = new THREE.Vector3(t.dir.y, 0, -t.dir.x);
+        t.root.quaternion.setFromAxisAngle(ax, t.fall);
+      }
+    }
+    // leaves: drag toward the local wind, gravity, flutter, land and fade
+    let n = 0;
+    for (let i = 0; i < LEAF_N; i++) {
+      const l = leaves[i];
+      if (l.life <= 0) { leafInst.setMatrixAt(i, _zero); continue; }
+      l.life -= dt;
+      const q = jetAt(l.p.x, l.p.z, thrust), wv = Math.sqrt(q * 0.5) * 0.15;
+      l.v.x += (_d.x * wv - l.v.x) * 1.5 * dt; l.v.z += (_d.z * wv - l.v.z) * 1.5 * dt;
+      l.v.y += (-1.2 - l.v.y) * 1.2 * dt;
+      l.p.addScaledVector(l.v, dt);
+      if (l.p.y < 0.02) { l.p.y = 0.02; l.v.set(l.v.x * 0.9, 0, l.v.z * 0.9); }
+      else { l.r.x += l.w.x * dt; l.r.y += l.w.y * dt; l.r.z += l.w.z * dt; }
+      _q4.setFromEuler(l.r);
+      const s = Math.min(1, l.life);
+      _s4.set(s, s, s);
+      leafInst.setMatrixAt(i, _m4.compose(l.p, _q4, _s4));
+      n++;
+    }
+    leafInst.instanceMatrix.needsUpdate = true;
+  }
 
   // ---------------- Engine state & HUD ----------------
   const thr = $('eng-throttle');
   const hud = { n1: $('eng-n1'), egt: $('eng-egt'), thrust: $('eng-thrust'), ab: $('eng-ab') };
   let n1 = 0, ab = 0, ang = 0, time = 0;
-  const thrTarget = () => +thr.value;
   function updateEngine(dt) {
-    const t = thrTarget();
+    const t = +thr.value;
     const dry = Math.min(t, AB_AT) / AB_AT;                // 0..1 of military power
     const abCmd = t > AB_AT ? (t - AB_AT) / (100 - AB_AT) : 0;
     const target = 22 + dry * 78;                           // idle N1 ≈ 22 %
     const tau = target > n1 ? 1.7 : 2.8;                    // spool-up is quicker than spool-down
     n1 += (target - n1) * (1 - Math.exp(-dt / tau));
-    // afterburner lights only near military power, and lights/dies quickly
-    const abGoal = n1 > 92 ? abCmd : 0;
+    const abGoal = n1 > 92 ? abCmd : 0;                     // afterburner lights only near military power
     ab += (abGoal - ab) * (1 - Math.exp(-dt / (abGoal > ab ? 0.35 : 0.25)));
-    ang += (n1 / 100) * 30 * dt;
-    fan.rotation.y = ang;
-    const spin = clamp((n1 - 30) / 50, 0, 1);
-    M.blade.opacity = 1 - spin * 0.7;
-    blurMat.opacity = spin * 0.55;
+    // visual shaft speed: fast enough to read as "spinning", slow enough not to strobe
+    ang += (n1 / 100) * 26 * dt;
+    rotor.rotation.x = ang;
 
     setNozzle(clamp(ab * 1.1 + (n1 > 90 ? 0.1 : 0), 0, 1));
-    glowMat.emissiveIntensity = clamp((n1 - 30) / 70, 0, 1) * 1.6 + ab * 2.5;
+    const glow = clamp((n1 - 40) / 60, 0, 1) * 0.5 + ab * 1.4;
+    MAT.turbine.emissiveIntensity = glow;
+    MAT.dark.emissiveIntensity = glow * 0.35;
 
     const hot = clamp((n1 - 55) / 45, 0, 1);
     hazeMat.uniforms.uPower.value = hot * 0.12 * (1 - ab);
@@ -440,8 +454,7 @@ function main() {
       u.uTime.value = time + i * 3.1;
       u.uPower.value = ab * (i === 2 ? 1.25 : i === 1 ? 0.95 : 0.7);
       u.uLen.value = f.userData.len / 8.5;
-      const s = 0.55 + ab * 0.45 + Math.sin(time * 40 + i) * 0.015;
-      f.scale.set(1, s, 1);
+      f.scale.set(1, 0.55 + ab * 0.45 + Math.sin(time * 40 + i) * 0.015, 1);
     });
     diamonds.forEach(d => {
       const i = d.userData.i;
@@ -464,47 +477,6 @@ function main() {
     return thrust;
   }
 
-  // Exhaust pushes props: force along the jet axis, decaying with distance and off-axis offset.
-  const _o = new THREE.Vector3(), _d = new THREE.Vector3(), _rel = new THREE.Vector3();
-  function updateProps(dt, thrust) {
-    plume.getWorldPosition(_o);
-    _d.set(1, 0, 0).applyQuaternion(rig.quaternion);
-    const L = 6 + thrust * 0.16;
-    for (const p of props) {
-      _rel.copy(p.holder.position).sub(_o); _rel.y = 0;
-      const s = _rel.dot(_d);
-      if (s > 0 && s < L) {
-        const lat = Math.hypot(_rel.x - _d.x * s, _rel.z - _d.z * s);
-        const w = 0.9 + s * 0.22;
-        const f = thrust * 0.3 * (1 - s / L) * Math.exp(-((lat / w) ** 2)) / p.mass;
-        if (f > (p.tilt > 1.4 ? 2 : 6)) {                     // static friction: weak exhaust can't move it
-          p.vel.addScaledVector(_d, f * dt);
-          const side = Math.sign((_rel.x - _d.x * s) * -_d.z + (_rel.z - _d.z * s) * _d.x) || 1;
-          p.vel.addScaledVector(new THREE.Vector3(-_d.z, 0, _d.x), side * f * 0.15 * dt);
-          if (p.kind === 'cone' && f > 9) p.tilt = Math.min(Math.PI / 2, p.tilt + dt * 6); // cones blow over
-        }
-      }
-      p.vel.multiplyScalar(Math.exp(-(p.tilt > 1.4 ? 1.2 : 2.6) * dt)); // sliding friction
-      p.holder.position.addScaledVector(p.vel, dt);
-      const sp = p.vel.length();
-      if (sp > 0.05) {
-        p.holder.rotation.y = Math.atan2(-p.vel.z, p.vel.x);
-        if (p.kind === 'cone' && p.tilt > 1.4) p.mesh.rotation.x += sp * dt * 2.2; // roll on its side
-        if (p.kind === 'crate') p.mesh.rotation.y += sp * dt * 0.4;
-      }
-      if (p.kind === 'cone') { p.mesh.rotation.z = -p.tilt; p.mesh.position.y = Math.sin(p.tilt) * 0.28; }
-    }
-    // keep props from overlapping each other
-    for (let i = 0; i < props.length; i++) for (let j = i + 1; j < props.length; j++) {
-      const a = props[i].holder.position, b = props[j].holder.position;
-      const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz), min = props[i].r + props[j].r;
-      if (d > 0 && d < min) {
-        const push = (min - d) / 2, nx = dx / d, nz = dz / d;
-        a.x -= nx * push; a.z -= nz * push; b.x += nx * push; b.z += nz * push;
-      }
-    }
-  }
-
   // ---------------- Interaction: drag the rig, rotate it, walk the camera ----------------
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
   const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -515,6 +487,7 @@ function main() {
     ray.setFromCamera(ndc, camera);
   }
   renderer.domElement.addEventListener('pointerdown', e => {
+    vp.focus({ preventScroll: true });          // so the keyboard controls work right after a click
     if (e.button !== 0) return;
     pick(e);
     const hit = ray.intersectObject(rig, true)[0];
@@ -538,15 +511,29 @@ function main() {
   renderer.domElement.addEventListener('pointerup', endDrag);
   renderer.domElement.addEventListener('pointercancel', endDrag);
 
+  // Throttle: every key press steps it (holding the key auto-repeats), so taps always register.
+  const abBtn = $('eng-ab-btn');
+  function setThrottle(v) {
+    thr.value = clamp(Math.round(v), 0, 100);
+    abBtn.classList.toggle('on', +thr.value > AB_AT);
+  }
   const keys = new Set();
-  vp.addEventListener('keydown', e => {
+  const card = vp.closest('.engine-card') || vp;
+  card.addEventListener('keydown', e => {
+    if (e.target === thr) return;                // the slider handles its own arrow keys
     const k = e.key.toLowerCase();
-    if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'shift'].includes(k)) { keys.add(k); e.preventDefault(); }
-    if (k === 'r') { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); resetProps(); }
+    if (k === 'arrowup' || k === 'arrowdown' || k === 'pageup' || k === 'pagedown') {
+      const step = (k.startsWith('page') ? 20 : e.repeat ? 2 : 5) * (k.endsWith('up') ? 1 : -1);
+      setThrottle(+thr.value + step);
+      e.preventDefault();
+      return;
+    }
+    if (k === 'b') { setThrottle(+thr.value > AB_AT ? 70 : 100); return; }
+    if (['w', 'a', 's', 'd', 'q', 'e', 'shift'].includes(k)) { keys.add(k); e.preventDefault(); }
+    if (k === 'r') resetAll();
   });
-  vp.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+  card.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
   vp.addEventListener('blur', () => keys.clear());
-  renderer.domElement.addEventListener('pointerdown', () => vp.focus({ preventScroll: true }));
   const _fwd = new THREE.Vector3(), _right = new THREE.Vector3();
   function updateKeys(dt) {
     if (!keys.size) return;
@@ -561,17 +548,11 @@ function main() {
     if (mv.lengthSq()) { mv.normalize().multiplyScalar(sp); camera.position.add(mv); controls.target.add(mv); }
     if (keys.has('q')) rig.rotation.y += dt * 1.2;
     if (keys.has('e')) rig.rotation.y -= dt * 1.2;
-    if (keys.has('arrowup')) { thr.value = Math.min(100, +thr.value + dt * 45); thr.dispatchEvent(new Event('input')); }
-    if (keys.has('arrowdown')) { thr.value = Math.max(0, +thr.value - dt * 45); thr.dispatchEvent(new Event('input')); }
   }
-
-  $('eng-reset').addEventListener('click', () => {
-    rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); resetProps();
-    frameStart();
-  });
-  const abBtn = $('eng-ab-btn');
-  abBtn.addEventListener('click', () => { thr.value = +thr.value > AB_AT ? 70 : 100; thr.dispatchEvent(new Event('input')); });
-  thr.addEventListener('input', () => { abBtn.classList.toggle('on', +thr.value > AB_AT); });
+  function resetAll() { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); resetTrees(); }
+  $('eng-reset').addEventListener('click', () => { resetAll(); frameStart(); });
+  abBtn.addEventListener('click', () => setThrottle(+thr.value > AB_AT ? 70 : 100));
+  thr.addEventListener('input', () => setThrottle(+thr.value));
 
   // ---------------- Render loop (only while visible) ----------------
   function resize() {
@@ -587,7 +568,7 @@ function main() {
   resize();
   // narrow screens: start further back so the whole engine is in frame
   function frameStart() {
-    camera.position.set(-6.5, 4.3, 11.5); controls.target.set(2.5, 1.9, 0);
+    camera.position.set(-6.5, 4.3, 11.5); controls.target.set(3.5, 1.9, 0);
     if (vp.clientWidth < 560) camera.position.sub(controls.target).multiplyScalar(1.75).add(controls.target);
     controls.update();
   }
@@ -601,11 +582,15 @@ function main() {
     time += dt;
     updateKeys(dt);
     const thrust = updateEngine(dt);
-    updateProps(dt, thrust);
+    // physics in small fixed steps so the springs stay stable at any frame rate
+    let left = dt;
+    while (left > 1e-6) { const h = Math.min(1 / 120, left); updateTrees(h, thrust); left -= h; }
     controls.update();
     renderer.render(scene, camera);
   });
-  window.__engine = { scene, rig, props, camera, controls, get n1() { return n1; }, set n1(v) { n1 = v; }, get ab() { return ab; }, set ab(v) { ab = v; } };
+  // headless stepping for tests: advance engine + physics by `sec` seconds
+  function simulate(sec) { const h = 1 / 120; for (let t = 0; t < sec; t += h) { time += h; const th = updateEngine(h); updateTrees(h, th); } }
+  window.__engine = { scene, rig, trees, petals, rotor, camera, controls, setThrottle, simulate, resetAll, get n1() { return n1; }, set n1(v) { n1 = v; }, get ab() { return ab; }, set ab(v) { ab = v; } };
 }
 
 main();
