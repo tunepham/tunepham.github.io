@@ -30,7 +30,9 @@ const CM = 10; // 1 world unit = 10 cm
 const SCALE = 10;          // URDF meters → scene units (1 unit = 10 cm)
 const BASE_YAW = -0.6;     // the robot faces the middle of the workspace
 const TIP_ABOVE = 0.12;    // fingertip frame height above an object's bottom when grasping
-const HOME = { r: 1.55, phi: BASE_YAW, y: 0.8 };
+const HOME = { r: 1.5, phi: BASE_YAW, y: 0.9 };
+// Rest pose of the real SO-101: upper arm upright, forearm folded down in front, jaws hanging just above the table
+const REST = { pan: 0, lift: -1.2, elbow: 1.15, wflex: 1.4, roll: 0, grip: 0.1 };   // ready pose, high enough to clear a two-cube stack
 
 async function main() {
   let renderer;
@@ -136,6 +138,8 @@ async function main() {
     return v;
   })();
   const GRIP_OPEN = 1.0;
+  const BIN_OPEN = 0.22;    // inside the bin, open only this far past contact (≈1.5 cm) so the jaw clears the walls
+  const BIN_WALL = 0.36;    // bin wall height
 
   // ---------------- Mesh-based geometry: jaw contact + collision model ----------------
   // Unique mesh vertices of a link, in that link's own frame (meters).
@@ -255,10 +259,82 @@ async function main() {
     for (let i = 0, k = 0; i < L.wc.length; i += 3, k++) r = Math.max(r, Math.hypot(L.wc[i] - L.bc.x, L.wc[i + 1] - L.bc.y, L.wc[i + 2] - L.bc.z) + L.radii[k]);
     L.br = r;
   }
+  // ---- Solid scene: oriented boxes / cylinders / spheres the arm (and anything it holds) cannot pass through ----
+  let scenePrims = null;            // built once the objects and zones exist
+  const collIgnore = new Set();     // object ids the jaws are allowed to touch (the one being grasped)
+  const _pInv = new THREE.Matrix4(), _pv = new THREE.Vector3();
+  // signed distance from a world point to a primitive (negative = inside)
+  function primDist(P, x, y, z) {
+    _pv.set(x, y, z).applyMatrix4(P.inv);
+    if (P.kind === 'box') {
+      const dx = Math.abs(_pv.x) - P.hx, dy = Math.abs(_pv.y) - P.hy, dz = Math.abs(_pv.z) - P.hz;
+      const out = Math.hypot(Math.max(dx, 0), Math.max(dy, 0), Math.max(dz, 0));
+      return out > 0 ? out : Math.max(dx, dy, dz);
+    }
+    if (P.kind === 'cyl') {
+      const dr = Math.hypot(_pv.x, _pv.z) - P.r, dy = Math.abs(_pv.y) - P.hy;
+      const out = Math.hypot(Math.max(dr, 0), Math.max(dy, 0));
+      return out > 0 ? out : Math.max(dr, dy);
+    }
+    return _pv.length() - P.r;     // sphere
+  }
+  // Current primitives: loose objects (not held, not ignored) plus the bin and tray parts.
+  function livePrims() {
+    const out = [];
+    for (const P of scenePrims) {
+      if (P.obj && (P.obj.mesh.parent !== scene || collIgnore.has(P.obj.id))) continue;
+      P.node.updateMatrixWorld(true);
+      P.inv.copy(P.node.matrixWorld).invert();
+      P.node.getWorldPosition(P.c);
+      out.push(P);
+    }
+    return out;
+  }
+  // Sample points (local) of a held object, for its own contacts with the scene.
+  function heldPoints(obj) {
+    const pts = [], h = obj.shape === 'cylinder' ? 0.21 : 0.17, w = obj.shape === 'cube' ? 0.17 : obj.shape === 'ball' ? 0.12 : 0.14;
+    for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) for (const c of [-1, 0, 1]) pts.push(new THREE.Vector3(a * w, b * h, c * w));
+    return pts;
+  }
+  const SCENE_TOL = 0.03;           // arm spheres over-cover the meshes a little
+  // Deepest scene penetration (world units) of the arm and of a held object; and who touched what.
+  function sceneContact(stopAtFirst = true) {
+    if (!scenePrims) return null;
+    const prims = livePrims();
+    let worst = null;
+    const note = (depth, a, b) => { if (depth > 0 && (!worst || depth > worst.depth)) worst = { a, b, depth }; return stopAtFirst && worst; };
+    for (let k = 1; k < COLL.length; k++) {
+      const L = COLL[k];
+      for (const P of prims) {
+        if (L.bc.distanceTo(P.c) > L.br + P.bound) continue;
+        for (let i = 0, j = 0; i < L.wc.length; i += 3, j++) {
+          const d = primDist(P, L.wc[i], L.wc[i + 1], L.wc[i + 2]) - L.radii[j];
+          if (d < -SCENE_TOL && note(-d - SCENE_TOL, L.label, P.label)) return worst;
+        }
+      }
+    }
+    for (const o of objects) {
+      if (o.mesh.parent === scene) continue;                 // held: test its body against the scene and table
+      o.mesh.updateMatrixWorld(true);
+      for (const lp of (o._pts ||= heldPoints(o))) {
+        _pv.copy(lp).applyMatrix4(o.mesh.matrixWorld);
+        const px = _pv.x, py = _pv.y, pz = _pv.z;
+        if (py < -0.012 && note(-py, `${o.color} ${o.shape}`, 'table')) return worst;
+        for (const P of prims) {
+          const d = primDist(P, px, py, pz);
+          if (d < -0.012 && note(-d, `${o.color} ${o.shape}`, P.label)) return worst;
+        }
+      }
+    }
+    return worst;
+  }
+
   // Returns the first contact found ({a, b} labels) or null.
   function findCollision() {
     arm.updateMatrixWorld(true);
     COLL.forEach(updateCollWorld);
+    const sc = sceneContact(true);
+    if (sc) return { a: sc.a, b: sc.b, links: COLL.filter(L => L.label === sc.a) };
     // floor: test the actual mesh vertices of every moving link
     for (let k = 1; k < COLL.length; k++) {
       const L = COLL[k];
@@ -280,6 +356,28 @@ async function main() {
     }
     return null;
   }
+  // Total penetration depth (self + table + scene), so a pose already in contact can only be moved out of it.
+  function contactDepth() {
+    arm.updateMatrixWorld(true);
+    COLL.forEach(updateCollWorld);
+    let depth = 0;
+    for (let k = 1; k < COLL.length; k++) {
+      const L = COLL[k];
+      if (L.bc.y - L.br > 0) continue;
+      const w = toWorld(L.link, L.local, L.wverts);
+      for (let i = 1; i < w.length; i += 3) if (w[i] < 0) depth = Math.max(depth, -w[i]);
+    }
+    for (const [A, B] of COLL_PAIRS) {
+      if (A.bc.distanceTo(B.bc) > A.br + B.br) continue;
+      for (let i = 0, ia = 0; i < A.wc.length; i += 3, ia++) for (let j = 0, ib = 0; j < B.wc.length; j += 3, ib++) {
+        const d = Math.hypot(A.wc[i] - B.wc[j], A.wc[i + 1] - B.wc[j + 1], A.wc[i + 2] - B.wc[j + 2]);
+        depth = Math.max(depth, A.radii[ia] + B.radii[ib] - CONTACT_TOL - d);
+      }
+    }
+    const sc = sceneContact(false);
+    if (sc) depth = Math.max(depth, sc.depth);
+    return depth;
+  }
   // Briefly tint the links that touched.
   const flashMat = new THREE.MeshStandardMaterial({ color: 0xff6b5a, emissive: 0xff2d1a, emissiveIntensity: 0.35, roughness: 0.5 });
   const flashing = new Map();
@@ -297,7 +395,7 @@ async function main() {
   // (the SO-101's wrist can't keep it vertical when the arm is high, so it tilts there).
   const IKJ = ['pan', 'lift', 'elbow', 'wflex'];
   const DOWN = new THREE.Vector3(0, -1, 0), _tp = new THREE.Vector3(), _ap = new THREE.Vector3();
-  const W_ORI = 0.15;
+  let W_ORI = 0.15;
   function fk(v) {
     IKJ.forEach((k, i) => so.setJoint(JN[k], v[i]));
     arm.updateMatrixWorld(true);
@@ -305,13 +403,37 @@ async function main() {
     _ap.set(0, 0, 1).transformDirection(tip.matrixWorld);
     return [_tp.x, _tp.y, _tp.z, W_ORI * (_ap.x - DOWN.x), W_ORI * (_ap.y - DOWN.y), W_ORI * (_ap.z - DOWN.z)];
   }
+  let lastIKErr = 0;
+  const JOINT_MARGIN = 0.08;
+  // Pan that turns the arm toward a world point (pan is negative world yaw about the base).
+  function panToward(target) {
+    const t = tipWorld();
+    return clamp(q.pan - wrapPi(Math.atan2(-target.z, target.x) - Math.atan2(-t.z, t.x)), lim('pan').lower, lim('pan').upper);
+  }
+  // For planning: solve from the current pose, and if that lands in a poor local minimum (a joint pinned at
+  // its limit, the elbow folded the wrong way), retry from a canonical elbow-up seed facing the target.
+  const SEED = { lift: -0.3, elbow: 0.4, wflex: 1.2 };
+  function solveIKRobust(target, iters = 40) {
+    const save = { ...q };
+    const a = solveIK(target, iters), ea = lastIKErr;
+    Object.assign(q, save, SEED, { pan: panToward(target) }); applyQ();
+    const b = solveIK(target, iters), eb = lastIKErr;
+    Object.assign(q, save); applyQ();
+    const pinned = v => IKJ.filter(k => k !== 'wflex' && (v[k] <= lim(k).lower + JOINT_MARGIN + 0.02 || v[k] >= lim(k).upper - JOINT_MARGIN - 0.02)).length;
+    const cost = (v, e) => e + 0.05 * pinned(v);
+    const best = cost(a, ea) <= cost(b, eb) ? [a, ea] : [b, eb];
+    lastIKErr = best[1];
+    return best[0];
+  }
   function solveIK(target, iters = 8) {
     so.setJoint(JN.roll, q.roll);
     let v = IKJ.map(k => q[k]);
-    const lo = IKJ.map(k => lim(k).lower), hi = IKJ.map(k => lim(k).upper);
+    // keep a margin from every hard stop: a real servo shouldn't park on its end stop, and the gripper may tilt instead
+    const lo = IKJ.map(k => lim(k).lower + JOINT_MARGIN), hi = IKJ.map(k => lim(k).upper - JOINT_MARGIN);
     for (let it = 0; it < iters; it++) {
       const f = fk(v);
       const r = [f[0] - target.x, f[1] - target.y, f[2] - target.z, f[3], f[4], f[5]];
+      lastIKErr = Math.hypot(r[0], r[1], r[2]);
       if (Math.hypot(...r) < 1e-4) break;
       const J = IKJ.map((_, k) => { const v2 = v.slice(); v2[k] += 1e-4; return fk(v2).map((x, i) => (x - f[i]) / 1e-4); });
       const A = J.map((a, i) => J.map((c, j) => a.reduce((s, x, n) => s + x * c[n], 0) + (i === j ? 2e-3 : 0)));
@@ -324,6 +446,16 @@ async function main() {
       const dx = [0, 0, 0, 0];
       for (let i = 3; i >= 0; i--) { let s = b[i]; for (let c = i + 1; c < 4; c++) s -= A[i][c] * dx[c]; dx[i] = s / A[i][i]; }
       v = v.map((x, i) => clamp(x + clamp(dx[i], -0.3, 0.3), lo[i], hi[i]));
+    }
+    { const f = fk(v); lastIKErr = Math.hypot(f[0] - target.x, f[1] - target.y, f[2] - target.z); }
+    // Position comes first: if keeping the gripper vertical cost accuracy (a wrist at its margin), re-solve with
+    // only a faint pull toward vertical so the fingertip lands where asked and simply tilts a little.
+    if (lastIKErr > 0.002 && W_ORI > 0.02) {
+      // seed from the current pose (not the drifted one) so successive solves along a path stay continuous
+      const w0 = W_ORI; W_ORI = 0.015;
+      const r = solveIK(target, Math.max(iters, 8));
+      W_ORI = w0;
+      return r;
     }
     applyQ();
     return Object.fromEntries(IKJ.map((k, i) => [k, v[i]]));
@@ -339,18 +471,19 @@ async function main() {
   }
 
   // Where the fingertip and wrist roll must be so the object sits between the jaws, faces aligned for cubes.
-  function planGrasp(obj) {
+  // `turn` picks another jaw heading (multiples of 90° for a cube's faces, any angle for round objects).
+  function planGrasp(obj, turn = 0) {
     const save = { ...q };
     const c = obj.mesh.position, y = obj.bottom + TIP_ABOVE;
     let tipT = new THREE.Vector3(c.x, y, c.z);
     for (let it = 0; it < 4; it++) {
-      Object.assign(q, solveIK(tipT, 40)); applyQ();
+      Object.assign(q, it === 0 ? solveIKRobust(tipT) : solveIK(tipT, 40)); applyQ();
       if (obj.shape !== 'ball') {
         const yawOf = d => Math.atan2(d.x, d.z);
         const y0 = yawOf(jawDirWorld());
         q.roll += 0.05; applyQ(); const slope = wrapPi(yawOf(jawDirWorld()) - y0) / 0.05; q.roll -= 0.05;
-        const target = obj.shape === 'cube' ? obj.mesh.rotation.y : y0;
-        q.roll = clamp(q.roll + wrapHalfPi(target - y0) / (slope || 1), lim('roll').lower, lim('roll').upper);
+        const delta = (obj.shape === 'cube' ? wrapHalfPi(obj.mesh.rotation.y - y0) : 0) + (it === 0 ? turn : 0);
+        q.roll = clamp(q.roll + delta / (slope || 1), lim('roll').lower, lim('roll').upper);
         applyQ();
         Object.assign(q, solveIK(tipT, 40)); applyQ();
       }
@@ -365,7 +498,9 @@ async function main() {
       const d = jawDirWorld(); d.y = 0; d.normalize();
       tipT.addScaledVector(d, gap - 0.002);
     }
-    const res = { tip: tipT, roll: q.roll };
+    const jy = (d => Math.atan2(d.x, d.z))(jawDirWorld());
+    const aligned = obj.shape !== 'cube' || Math.abs(wrapHalfPi(jy - obj.mesh.rotation.y)) < 0.06;
+    const res = { tip: tipT, roll: q.roll, err: aligned ? lastIKErr : Infinity, pose: { ...q } };
     Object.assign(q, save); applyQ();
     return res;
   }
@@ -381,7 +516,7 @@ async function main() {
     return tipT;
   }
 
-  setTip(HOME, 0, 60);
+  Object.assign(q, REST); applyQ();
 
   // ---------------- Scene objects ----------------
   const OBJ_DEFS = [
@@ -389,7 +524,7 @@ async function main() {
     { id: 'blue', color: 'blue', shape: 'cube', hex: 0x3b82f6, r: 1.75, phi: -0.62, yaw: -0.4 },
     { id: 'purple', color: 'purple', shape: 'ball', hex: 0x8b5cf6, r: 2.3, phi: -1.05, yaw: 0 },
     { id: 'yellow', color: 'yellow', shape: 'cylinder', hex: 0xf5b301, r: 1.9, phi: -1.5, yaw: 0 },
-    { id: 'green', color: 'green', shape: 'cube', hex: 0x10b981, r: 2.2, phi: 0.38, yaw: 0.7 },
+    { id: 'green', color: 'green', shape: 'cube', hex: 0x10b981, r: 2.2, phi: 0.3, yaw: 0.7 },
   ];
   const SIZE = { cube: { h: 0.34, half: 0.17 }, ball: { h: 0.34, half: 0.17 }, cylinder: { h: 0.42, half: 0.14 } };
   const objects = OBJ_DEFS.map(d => {
@@ -424,10 +559,10 @@ async function main() {
       const rim = shadowed(new THREE.Mesh(new THREE.BoxGeometry(w, 0.08, dpt), rimMat));
       rim.position.set(x, 0.04, z); tray.add(rim);
     });
-    const tp = fromCyl({ r: 2.15, phi: 0.98, y: 0 });
-    tray.position.set(tp.x, 0, tp.z); tray.rotation.y = 0.98;
+    const tp = fromCyl({ r: 1.9, phi: 0.85, y: 0 });
+    tray.position.set(tp.x, 0, tp.z); tray.rotation.y = 0.85;
     scene.add(tray);
-    zones.tray = { id: 'tray', label: 'tray', mesh: tray, surface: 0.05, center: tp, yaw: 0.98 };
+    zones.tray = { id: 'tray', label: 'tray', mesh: tray, surface: 0.05, center: tp, yaw: 0.85 };
 
     const binMat = mat(0x0a2540, 0.6, 0.1);
     const bin = new THREE.Group();
@@ -438,10 +573,45 @@ async function main() {
       const wall = shadowed(new THREE.Mesh(new THREE.BoxGeometry(w, wallH, dpt), binMat));
       wall.position.set(x, wallH / 2, z); bin.add(wall);
     });
-    const bp = fromCyl({ r: 2.1, phi: -2.18, y: 0 });
-    bin.position.set(bp.x, 0, bp.z); bin.rotation.y = -2.18;
+    const bp = fromCyl({ r: 1.8, phi: -2.0, y: 0 });
+    bin.position.set(bp.x, 0, bp.z); bin.rotation.y = -2.0;
     scene.add(bin);
-    zones.bin = { id: 'bin', label: 'bin', mesh: bin, surface: 0.04, center: bp, yaw: -2.18 };
+    zones.bin = { id: 'bin', label: 'bin', mesh: bin, surface: 0.04, center: bp, yaw: -2.0 };
+  }
+
+  // Collision primitives taken from the actual scene meshes.
+  scenePrims = [];
+  const addPrim = (node, P) => scenePrims.push({ node, inv: new THREE.Matrix4(), c: new THREE.Vector3(), ...P });
+  for (const o of objects) {
+    if (o.shape === 'cube') addPrim(o.mesh, { obj: o, kind: 'box', hx: 0.17, hy: 0.17, hz: 0.17, bound: 0.3, label: `${o.color} cube` });
+    else if (o.shape === 'cylinder') addPrim(o.mesh, { obj: o, kind: 'cyl', r: 0.14, hy: 0.21, bound: 0.26, label: `${o.color} cylinder` });
+    else addPrim(o.mesh, { obj: o, kind: 'sphere', r: 0.17, bound: 0.17, label: `${o.color} ball` });
+  }
+  for (const [zone, name] of [[zones.bin, 'bin'], [zones.tray, 'tray']]) zone.mesh.traverse(m => {
+    if (!m.isMesh || !m.geometry.parameters?.width) return;
+    const { width: w, height: h, depth: d } = m.geometry.parameters;
+    addPrim(m, { kind: 'box', hx: w / 2, hy: h / 2, hz: d / 2, bound: Math.hypot(w, h, d) / 2, label: h > 0.1 ? `${name} wall` : name === 'bin' ? 'bin floor' : name });
+  });
+
+  // Smallest gap (world units) between the bin's inner wall faces and any gripper/jaw vertex below the rim; negative = inside the wall.
+  const _bv = new THREE.Vector3(), _binInv = new THREE.Matrix4();
+  function binWallClearance() {
+    const bin = zones.bin.mesh; arm.updateMatrixWorld(true); bin.updateMatrixWorld(true);
+    _binInv.copy(bin.matrixWorld).invert();
+    const inner = 0.5 - 0.04;   // wall centre ±0.48, 0.04 thick
+    let worst = Infinity;
+    for (const link of [gripperLink, so.links.moving_jaw_so101_v1_link]) link.traverse(o => {
+      if (!o.isMesh) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i += 2) {
+        _bv.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        if (_bv.y > BIN_WALL) continue;
+        _bv.applyMatrix4(_binInv);
+        const m = Math.max(Math.abs(_bv.x), Math.abs(_bv.z));
+        if (m < inner + 0.25) worst = Math.min(worst, inner - m);
+      }
+    });
+    return worst;
   }
 
   // ---------------- Overlay: detection boxes ----------------
@@ -513,8 +683,10 @@ async function main() {
 
   // ---------------- Motion: tweens driven by the render loop ----------------
   const tweens = [];
+  let testClock = null;                       // set by the test driver to step motion deterministically
+  const clockNow = () => (testClock ?? performance.now());
   function tween(dur, update) {
-    return new Promise(res => tweens.push({ t0: performance.now(), dur, update, res }));
+    return new Promise(res => tweens.push({ t0: clockNow(), dur, update, res }));
   }
   function runTweens(now) {
     for (let i = tweens.length - 1; i >= 0; i--) {
@@ -525,8 +697,11 @@ async function main() {
     }
   }
   // Cartesian path in cylindrical coords with a smooth lift bump (and optional CEM noise).
+  // Azimuth is measured from the direction the robot faces (−π…π, its back at ±π), so interpolating it linearly
+  // always sweeps through the front of the workspace and never asks the pan joint to cross its ±110° stops.
+  const relPhi = phi => wrapPi(phi - BASE_YAW);
   function arcPath(A, B, lift, n = { dr: 0, dy: 0, dphi: 0 }) {
-    const dphi = wrapPi(B.phi - A.phi);
+    const dphi = relPhi(B.phi) - relPhi(A.phi);
     return t => {
       const s = Math.sin(Math.PI * t);
       return {
@@ -536,16 +711,75 @@ async function main() {
       };
     };
   }
-  const pathDur = (A, B) => clamp(650 + 520 * (Math.abs(wrapPi(B.phi - A.phi)) * (A.r + B.r) / 2 + Math.abs(B.r - A.r) + Math.abs(B.y - A.y)) / 2, 700, 2000);
+  // Duration from both tip travel and base sweep, so peak pan speed stays under ~3 rad/s (the cubic ease peaks at 3× mean)
+  const pathDur = (A, B) => {
+    const sweep = Math.abs(relPhi(B.phi) - relPhi(A.phi));
+    const travel = sweep * (A.r + B.r) / 2 + Math.abs(B.r - A.r) + Math.abs(B.y - A.y);
+    return clamp(Math.max(700 + 450 * travel, 1250 * sweep + 250), 700, 4800);
+  };
+  // While a task runs, every step is checked against the arm, table and scene; an unplanned contact stops the arm
+  // (like a real arm's collision detection) instead of letting it pass through.
+  let execGuard = false;
   function followPath(fn, dur, roll0, roll1) {
-    return tween(dur, e => setTip(fn(e), roll0 === undefined ? undefined : lerp(roll0, roll1, e)));
+    return tween(dur, e => {
+      const prev = { ...q };
+      setTip(fn(e), roll0 === undefined ? undefined : lerp(roll0, roll1, e));
+      if (execGuard) {
+        const hit = findCollision();
+        if (hit) { Object.assign(q, prev); applyQ(); lastHit = hit; flashContact(hit); return false; }
+      }
+    });
+  }
+  // Joint-space duration: peak joint speed stays under ~2.5 rad/s (the cubic ease peaks at 3× the mean)
+  const jointDur = (a, b) => clamp(250 + 1200 * Math.max(...['pan', 'lift', 'elbow', 'wflex', 'roll'].map(k => Math.abs((b[k] ?? a[k]) - a[k]))), 500, 3600);
+  // Is the straight joint-space move from `a` to `b` free of contacts? (sampled)
+  function jointPathClear(a, b, n = 24) {
+    const sv = { ...q };
+    let ok = true;
+    for (let i = 1; i <= n && ok; i++) {
+      for (const k of Object.keys(b)) q[k] = lerp(a[k], b[k], i / n);
+      applyQ();
+      if (findCollision()) ok = false;
+    }
+    Object.assign(q, sv); applyQ();
+    return ok;
+  }
+  // Joint-space move that first rises through a tucked "carry" posture when the direct sweep would hit something.
+  const CARRY = { lift: -0.9, elbow: 0.75, wflex: 1.3 };
+  // REST, turned (pan nearest straight ahead) so the folded arm doesn't come down on anything.
+  function restPose() {
+    const sv = { ...q };
+    for (const pan of [0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.2, -1.2]) {
+      Object.assign(q, REST, { pan }); applyQ();
+      const clear = !findCollision();
+      Object.assign(q, sv); applyQ();
+      if (clear && jointPathClear(sv, { ...REST, pan })) return { ...REST, pan };
+    }
+    return { ...REST };
+  }
+  async function jointMove(target, gripTo) {
+    const from = { ...q };
+    const legs = [];
+    if (jointPathClear(from, target)) legs.push(target);
+    else {
+      const up1 = { ...from, ...CARRY }, up2 = { ...target, ...CARRY };
+      legs.push(up1, { ...up2, roll: target.roll }, target);
+    }
+    for (let i = 0; i < legs.length; i++) {
+      const to = legs[i], a = { ...q };
+      const moves = [moveJoints(to, jointDur(a, to), true)];
+      if (gripTo !== undefined && i === legs.length - 1) moves.push(setGrip(gripTo, 400));
+      const [stopped] = await Promise.all(moves);
+      if (stopped && lastHit) return false;
+    }
+    return true;
   }
   // Joint-space move. With guard, the arm stops at the first contact (self or table) instead of passing through.
   let lastHit = null;
   function moveJoints(target, dur, guard = false) {
     const from = { ...q };
     target = { ...target };
-    target.pan = from.pan + wrapPi(target.pan - from.pan);
+    for (const k of Object.keys(target)) target[k] = clamp(target[k], lim(k).lower, lim(k).upper);
     const startsInContact = guard && !!findCollision();
     lastHit = null;
     return tween(dur, e => {
@@ -645,15 +879,21 @@ async function main() {
   }
 
   // Pick a free spot in a zone
-  function zoneSlot(zone) {
-    const offs = [[0, 0], [0.24, 0.24], [-0.24, -0.24], [0.24, -0.24], [-0.24, 0.24]];
+  const slotR = (zone, a, b) => { const c = Math.cos(zone.yaw), s = Math.sin(zone.yaw); return Math.hypot(zone.center.x + a * c + b * s, zone.center.z - a * s + b * c); };
+  function zoneSlot(zone, mover) {
+    // A grid of spots inside the walls (bin) or rim (tray), tried nearest the robot first: far bin spots make the
+    // wrist lean into the far wall when picking back out. Spots must clear every object's real footprint.
+    const e = zone.id === 'bin' ? 0.2 : 0.26;
+    const grid = [-e, 0, e].flatMap(a => [-e, 0, e].map(b => [a, b]));
+    const offs = grid.sort(([a, b], [c, d]) => slotR(zone, a, b) - slotR(zone, c, d));
+    const reachOf = o => (o.shape === 'cube' ? 0.245 : o.shape === 'ball' ? 0.17 : 0.14);   // a cube's corners reach 0.24 at any yaw
     const c = Math.cos(zone.yaw), s = Math.sin(zone.yaw);
     for (const [a, b] of offs) {
       const p = new THREE.Vector3(zone.center.x + a * c + b * s, 0, zone.center.z - a * s + b * c);
-      const busyHere = objects.some(o => o.mesh.parent === scene && Math.hypot(o.mesh.position.x - p.x, o.mesh.position.z - p.z) < 0.32);
+      const busyHere = objects.some(o => o !== mover && o.mesh.parent === scene && Math.hypot(o.mesh.position.x - p.x, o.mesh.position.z - p.z) < reachOf(o) + reachOf(mover) + 0.015);
       if (!busyHere) return p;
     }
-    return new THREE.Vector3(zone.center.x, 0, zone.center.z);
+    return null;   // full
   }
 
   // ---------------- The pipeline ----------------
@@ -697,7 +937,7 @@ async function main() {
     addBox('tray', zones.tray.mesh, `tray ${rnd(.82, .95).toFixed(2)}`);
     addBox('bin', zones.bin.mesh, `bin ${rnd(.85, .96).toFixed(2)}`);
     await sleep(650);
-    const fail = (msg, step = 'ground') => { log(msg, 'warn'); setStep(step, 'error'); setBadge('Idle'); setBusy(false); };
+    const fail = (msg, step = 'ground', info) => { log(msg, 'warn'); setStep(step, 'error'); setBadge('Idle'); setBusy(false); window.__armFail = info; };
     if (!p.obj) return fail('ground  ✗ no object in the scene matches that phrase. Try a color + shape, e.g. "the red cube".');
     if (p.badDest) return fail(`ground  ✗ couldn't find a destination for "${p.badDest}". Try "bin", "tray" or another object.`);
     const obj = p.obj;
@@ -718,22 +958,74 @@ async function main() {
 
     // Compute grasp & place poses
     const objPos = obj.mesh.position.clone();
-    const grasp = planGrasp(obj);
+    // Choose how to grip it: each jaw heading (cube faces at 90°, any angle for round things) and jaw opening
+    // (wide → just past contact) is checked against the whole scene — walls, neighbours, table — at the grasp pose
+    // and down the vertical approach. The first clear combination wins; none clear means the pick is refused.
+    const turns = obj.shape === 'cube' ? [0, Math.PI / 2, -Math.PI / 2, Math.PI] : [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];
+    let grasp = null;
+    collIgnore.add(obj.id);
+    search: for (const tr of turns) {
+      const g = planGrasp(obj, tr);
+      if (!(g.err < 0.04)) continue;
+      const sv = { ...q };
+      Object.assign(q, g.pose); applyQ();
+      const closedHere = gripAtContact(obj);
+      for (const open of [GRIP_OPEN, closedHere + 0.4, closedHere + BIN_OPEN]) {
+        const gripOpen = Math.min(GRIP_OPEN, open);
+        let clear = true;
+        // the closing sweep, open → contact, must not pass through a wall or neighbour either
+        for (let k = 0; k <= 4 && clear; k++) {
+          Object.assign(q, g.pose, { grip: lerp(gripOpen, closedHere, k / 4) }); applyQ();
+          if (findCollision() || (obj.on === 'bin' && binWallClearance() < 0.005)) clear = false;
+        }
+        for (const dy of [0, 0.15, 0.3, 0.45]) {
+          if (!clear) break;          // grasp pose, then up the approach line
+          Object.assign(q, solveIK(g.tip.clone().setY(g.tip.y + dy), 20), { roll: g.roll, grip: gripOpen }); applyQ();
+          if (findCollision()) { clear = false; break; }
+          Object.assign(q, g.pose); applyQ();
+        }
+        if (clear) { grasp = { ...g, open: gripOpen, closed: closedHere }; Object.assign(q, sv); applyQ(); break search; }
+      }
+      Object.assign(q, sv); applyQ();
+    }
+    collIgnore.delete(obj.id);
+    if (!grasp) return fail(`plan    ✗ there's no room around the ${obj.color} ${obj.shape} for the open jaws without hitting what's next to it.`, 'plan');
     const graspC = toCyl(grasp.tip);
     const preGrasp = { ...graspC, y: graspC.y + 0.5 };
     const gripOffset = grasp.tip.clone().sub(objPos).setY(0); // fingertip relative to the object's center
     let placeXZ, surface;
-    if (p.dest?.zone) { placeXZ = zoneSlot(p.dest.zone); surface = p.dest.zone.surface; }
+    if (p.dest?.zone) {
+      placeXZ = zoneSlot(p.dest.zone, obj); surface = p.dest.zone.surface;
+      if (!placeXZ) return fail(`plan    ✗ the ${p.dest.zone.label} has no free spot big enough for the ${obj.color} ${obj.shape}.`, 'plan');
+    }
     else if (p.dest?.obj) { placeXZ = p.dest.obj.mesh.position.clone(); surface = p.dest.obj.bottom + p.dest.obj.h; }
     else { placeXZ = objPos.clone(); surface = obj.bottom; }
     const goalPos = new THREE.Vector3(placeXZ.x, surface + obj.h / 2, placeXZ.z);
+    // into the bin the object is dropped from just above the rim; the gripper never goes down between the walls
+    const dropH = p.dest?.zone?.id === 'bin' ? BIN_WALL + 0.05 - surface : 0;
+    const releasePos = goalPos.clone().setY(goalPos.y + dropH);
     // estimated fingertip pose for placing; refined once the object is in hand
-    let placeC = toCyl(new THREE.Vector3(placeXZ.x, surface + TIP_ABOVE + 0.005, placeXZ.z).add(gripOffset));
-    const prePlace = { ...placeC, y: Math.max(placeC.y + 0.5, 0.75) };
+    let placeC = toCyl(new THREE.Vector3(placeXZ.x, surface + dropH + TIP_ABOVE + 0.005, placeXZ.z).add(gripOffset));
+    // Feasibility: every key pose must be reachable by the real chain within its joint limits.
+    const reach = c => { const v = solveIKRobust(fromCyl(c)); return { err: lastIKErr, v }; };
+    // Hover waypoints come down (never below `minY`) until the arm can actually reach them.
+    const hover = (c, minY) => {
+      let h = { ...c };
+      while (reach(h).err > 0.01 && h.y - 0.05 >= minY) h = { ...h, y: h.y - 0.05 };
+      return h;
+    };
+    // a carried object's bottom must clear the bin walls / tray rim with 8 cm to spare
+    const wallTop = id => (id === 'bin' ? 0.36 : id === 'tray' ? 0.08 : 0);
+    const clearY = id => wallTop(id) + 0.08 + TIP_ABOVE;
+    Object.assign(preGrasp, hover(preGrasp, Math.max(graspC.y + 0.25, clearY(obj.on))));
+    const prePlace = hover({ ...placeC, y: Math.max(placeC.y + 0.5, 0.75) },
+      Math.max(placeC.y + (dropH ? 0.2 : Math.max(0.3, obj.h * 0.8)), clearY(p.dest?.zone?.id)));
+    // picking out of the bin: the open jaws must fit between the walls at the grasp pose
+    const checks = [['grasp', { err: grasp.err }], ['pre-grasp', { ...reach(preGrasp), c: preGrasp }]];
+    if (p.dest) checks.push(['pre-place', { ...reach(prePlace), c: prePlace }], ['place', { ...reach(placeC), c: placeC }]);
+    const bad = checks.find(([name, r]) => r.err > (name.startsWith('pre-') ? 0.08 : 0.04));  // hover waypoints needn't be exact
+    if (bad) return fail(`plan    ✗ the ${bad[0]} pose is out of the SO-101's reach (${(bad[1].err * CM).toFixed(1)} cm short). Try a closer spot.`, 'plan', bad);
 
-    // Bring the wrist to a gripper-down pose (manual mode may have left it elsewhere)
-    const down = solveIK(tipWorld(), 40);
-    if (Math.abs(down.wflex - q.wflex) + Math.abs(down.lift - q.lift) > 0.02) await moveJoints(down, 500);
 
     // 3 — Latent planning: CEM over trajectory perturbations, scored by "latent distance"
     setBadge('Planning', true);
@@ -792,44 +1084,75 @@ async function main() {
     setBadge('Executing', true);
     setStep('exec', 'active');
     boxes.forEach(b => { b.el.style.opacity = 0; });
-    await setGrip(GRIP_OPEN, 250);
-    await followPath(arcPath(legs[0][0], preGrasp, 0.3), pathDur(legs[0][0], preGrasp), q.roll, grasp.roll);
-    await followPath(arcPath(preGrasp, graspC, 0), 650);
+
+    // A contact the plan didn't expect halts the task where it is, like a real arm's collision stop.
+    const halt = () => {
+      execGuard = false; collIgnore.clear();
+      reportContact(lastHit);
+      log(`exec    ✗ stopped: ${lastHit.a} would hit the ${lastHit.b}`, 'warn');
+      setStep('exec', 'error'); setBusy(false);
+    };
+    const go = async pr => !((await pr) && lastHit);
+    execGuard = true; lastHit = null;
+    // unfold from wherever the arm is (normally its rest pose) to above the object, in joint space like the real arm
+    const preGraspPose = (() => { const r0 = q.roll; q.roll = grasp.roll; const v = solveIKRobust(fromCyl(preGrasp)); q.roll = r0; return { ...v, roll: grasp.roll }; })();
+    if (!(await jointMove(preGraspPose, grasp.open))) return halt();
+    collIgnore.add(obj.id);                        // from here the jaws are meant to touch it
+    if (!(await go(followPath(arcPath(curCyl(), graspC, 0), 650)))) return halt();
     // close until the moving jaw meets the object's surface (measured on the meshes at this exact pose)
     const closed = gripAtContact(obj);
     await setGrip(closed, 380);
     gripperLink.attach(obj.mesh);
     log(`exec    ▸ grasp ${obj.color} ${obj.shape}  (gripper ${(closed * 57.3).toFixed(0)}°)`);
-    await followPath(arcPath(graspC, preGrasp, 0), 550);
+    if (!(await go(followPath(arcPath(graspC, preGrasp, 0), 550)))) return halt();
 
     if (p.dest) {
-      await followPath(arcPath(preGrasp, prePlace, 0.35), pathDur(preGrasp, prePlace));
-      placeC = toCyl(planPlace(obj, goalPos));
-      await followPath(arcPath(curCyl(), placeC, 0), 750);
+      if (!(await go(followPath(arcPath(preGrasp, prePlace, 0.35), pathDur(preGrasp, prePlace))))) return halt();
+      // refine with the object in hand, line up above the exact spot, then descend straight down
+      placeC = toCyl(planPlace(obj, releasePos));
+      const above = { ...placeC, y: curCyl().y };
+      const here = curCyl();
+      if (fromCyl(here).distanceTo(fromCyl(above)) > 0.005 && !(await go(followPath(arcPath(here, above, 0), 450)))) return halt();
+      if (p.dest.obj) collIgnore.add(p.dest.obj.id);   // setting it down onto another object: contact intended
+      if (!(await go(followPath(arcPath(above, placeC, 0), 800)))) return halt();
     } else {
       // no destination: lift, show it off with a wrist twist, put it back
       const high = { ...preGrasp, y: preGrasp.y + 0.25 };
-      await followPath(arcPath(preGrasp, high, 0), 500);
+      if (!(await go(followPath(arcPath(preGrasp, high, 0), 500)))) return halt();
       const r0 = q.roll;
       await tween(900, e => { q.roll = r0 + Math.sin(e * Math.PI * 2) * 0.8; applyQ(); });
-      placeC = toCyl(planPlace(obj, goalPos));
-      await followPath(arcPath(curCyl(), placeC, 0), 1000);
+      placeC = toCyl(planPlace(obj, releasePos));
+      if (!(await go(followPath(arcPath(curCyl(), placeC, 0), 1000)))) return halt();
     }
-    // release
+    // release: only let go if the object actually arrived where it should
+    const miss = obj.mesh.getWorldPosition(new THREE.Vector3()).distanceTo(releasePos);
+    if (miss > 0.08) log(`exec    ! placed ${(miss * CM).toFixed(1)} cm from the goal`, 'warn');
     scene.attach(obj.mesh);
     obj.mesh.scale.set(1, 1, 1);
     const zAxis = new THREE.Vector3(0, 0, 1).applyQuaternion(obj.mesh.quaternion);
     obj.mesh.rotation.set(0, Math.atan2(zAxis.x, zAxis.z), 0);
-    obj.mesh.position.set(placeXZ.x, surface + obj.h / 2, placeXZ.z);
+    obj.mesh.position.set(placeXZ.x, releasePos.y, placeXZ.z);
+    if (dropH > 0) {   // free fall: y = y0 − ½gt², with g scaled to scene units (1 unit = 10 cm)
+      const y0 = releasePos.y, t1 = Math.sqrt(2 * dropH / 98.1);
+      tween(Math.max(160, t1 * 1000), (_, k) => { obj.mesh.position.y = y0 - dropH * k * k; });
+    }
     obj.bottom = surface;
     obj.on = p.dest?.zone ? p.dest.zone.id : p.dest?.obj ? p.dest.obj.id : 'table';
     removeGhost();
-    await setGrip(GRIP_OPEN, 280);
+    // open just enough to let go, and no wider than the neighbours / walls allow
+    const relOpen = (() => {
+      const g0 = q.grip;
+      for (const o of [closed + 0.45, closed + BIN_OPEN, closed + 0.1]) { q.grip = Math.min(GRIP_OPEN, o); applyQ(); if (!findCollision()) { q.grip = g0; applyQ(); return Math.min(GRIP_OPEN, o); } }
+      q.grip = g0; applyQ(); return closed + 0.05;
+    })();
+    await setGrip(relOpen, 280);
     log(`exec    ▸ release on ${destLabel === 'hold' ? 'table' : destLabel}`);
     const after = curCyl();
-    await followPath(arcPath(after, { ...after, y: after.y + 0.45 }, 0), 450);
-    const up = curCyl();
-    await followPath(arcPath(up, HOME, 0.15), pathDur(up, HOME), q.roll, 0);
+    if (!(await go(followPath(arcPath(after, { ...after, y: after.y + 0.45 }, 0), 450)))) return halt();
+    collIgnore.clear();
+    // fold back to rest, as the real arm does between tasks, over a clear patch of table
+    if (!(await jointMove(restPose(), REST.grip))) return halt();
+    execGuard = false;
     clearTraj(); clearBoxes();
     setStep('exec', 'done', '✓');
     log(`done    ✓ task complete`, 'ok');
@@ -840,10 +1163,7 @@ async function main() {
   async function resetScene() {
     clearBoxes(); clearTraj(); removeGhost();
     resetObjects();
-    const r0 = q.roll; q.roll = 0;
-    const h = solveIK(fromCyl(HOME), 60);
-    q.roll = r0;
-    await moveJoints({ ...h, roll: 0, grip: 0.2 }, 700);
+    await moveJoints({ ...REST }, jointDur(q, REST));   // scene was just reset, so the default rest is clear
     setBadge('Idle');
     log('scene reset', 'dim');
   }
@@ -905,16 +1225,18 @@ async function main() {
     inp.addEventListener('input', () => {
       if (busy) return;
       const prev = q[s.k], target = inp.value / DEG;
-      const wasInContact = !!findCollision();
+      // Parts can't pass through each other, the table, the objects, the bin or the tray. A pose that is already
+      // touching may only move so the overlap shrinks, never deeper.
+      const d0 = contactDepth();
       q[s.k] = target; applyQ();
-      const hit = !wasInContact && findCollision();
+      const blocked = () => (d0 > 0 ? contactDepth() > d0 + 1e-4 : !!findCollision());
+      const hit = blocked() && (findCollision() || { a: SLIDERS.find(x => x.k === s.k).label, b: 'contact', links: [] });
       if (hit) {
-        // parts can't pass through each other or the table: stop at the point of contact
         let ok = prev, bad = target;
-        for (let it = 0; it < 12; it++) {
+        for (let it = 0; it < 14; it++) {
           const mid = (ok + bad) / 2;
           q[s.k] = mid; applyQ();
-          if (findCollision()) bad = mid; else ok = mid;
+          if (blocked()) bad = mid; else ok = mid;
         }
         q[s.k] = ok; applyQ();
         inp.value = ok * DEG;
@@ -954,8 +1276,13 @@ async function main() {
     c.y = 0.3;
     const p = fromCyl(c);
     marker.position.set(p.x, 0.01, p.z); marker.visible = true;
+    const target = solveIKRobust(fromCyl(c), 60);
+    if (lastIKErr > 0.05) {          // e.g. behind the base, past the ±110° pan stops
+      log(`ik      ✗ (${(p.x * CM).toFixed(1)}, ${(p.z * CM).toFixed(1)}) cm is outside the SO-101's workspace`, 'warn');
+      setTimeout(() => { marker.visible = false; }, 600);
+      return;
+    }
     setBusy(true);
-    const target = solveIK(fromCyl(c), 60);
     await moveJoints(target, 900, true);
     if (lastHit) { reportContact(lastHit); setBusy(false); setTimeout(() => { marker.visible = false; }, 600); return; }
     log(`ik      ▸ reach (${(p.x * CM).toFixed(1)}, ${(c.y * CM).toFixed(1)}, ${(p.z * CM).toFixed(1)}) cm  pan=${(wrapPi(target.pan) * DEG).toFixed(1)}°  lift=${(target.lift * DEG).toFixed(1)}°  elbow=${(target.elbow * DEG).toFixed(1)}°`, 'acc');
@@ -987,7 +1314,7 @@ async function main() {
 
   let frame = 0;
   renderer.setAnimationLoop(now => {
-    runTweens(now);
+    if (testClock === null) runTweens(now);
     if (!visible && !tweens.length) return;
     controls.update();
     if (ghost) ghost.material.opacity = 0.22 + Math.sin(now / 250) * 0.08;
@@ -998,7 +1325,23 @@ async function main() {
   syncSliders();
 
   // expose for debugging in the console
-  window.__arm = { q, so, solveIK, planGrasp, tipWorld, toCyl, fromCyl, objects, runCommand, applyQ, jawGap, findCollision, gripAtContact, COLL_PAIRS: () => COLL_PAIRS.map(([a, b]) => a.label + '|' + b.label) };
+  // Test driver: freeze real time, then advance motion in fixed steps and capture frames.
+  const test = {
+    start() { testClock = performance.now(); },
+    stop() { testClock = null; },
+    advance(ms) { testClock += ms; runTweens(testClock); return tweens.length; },
+    busy: () => busy,
+    snap(w = 640, h = 400) {
+      const save = [renderer.domElement.width, renderer.domElement.height, camera.aspect];
+      renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+      renderer.render(scene, camera);
+      const url = renderer.domElement.toDataURL('image/jpeg', 0.85);
+      resize();
+      return url;
+    },
+    camera, controls, BASE_YAW, lim,
+  };
+  window.__arm = { q, so, test, zones, binWallClearance, BIN_OPEN, solveIKRobust, contactDepthAll: () => contactDepth(), ikErr: () => lastIKErr, findCollisionAll: () => findCollision(), solveIK, planGrasp, tipWorld, toCyl, fromCyl, objects, runCommand, applyQ, jawGap, findCollision, gripAtContact, COLL_PAIRS: () => COLL_PAIRS.map(([a, b]) => a.label + '|' + b.label) };
 }
 
 main();
